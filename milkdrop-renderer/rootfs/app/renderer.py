@@ -62,7 +62,11 @@ WWW = HERE / "www"
 PORT = int(os.environ.get("MILKDROP_PORT", "8098"))
 BOUNDARY = "milkdropframe"
 STATE_FILE = Path(os.environ.get("STATE_FILE", "/data/state.json"))
-TUNING = {"cycle": 30, "minFps": 0, "delayMs": 200}   # what render.js starts with
+# what render.js starts with; changeOn: "beat", "downbeat" or "clock" (don't wait for the music)
+TUNING = {"cycle": 30, "minFps": 0, "delayMs": 200, "changeOn": "beat"}
+LIMITS = {"cycle": (0, 3600), "minFps": (0, 60), "delayMs": (0, 10000)}
+CHANGE_ON = ("beat", "downbeat", "clock")
+MAX_LISTS, MAX_IN_LIST, LIST_NAME = 30, 2000, 40       # lists of favorite presets
 LIVE_SECONDS = 3                                       # audio this recently = "sending audio"
 PLAYER_RATE = 48000                                    # the built-in player always plays at this rate
 MAX_CHANNELS = 8
@@ -93,6 +97,66 @@ def load_state():
         return x if isinstance(x, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+def clean_settings(m):
+    """The known settings in m, with sound values only."""
+    out = {}
+    for k, (low, high) in LIMITS.items():
+        v = m.get(k)
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and v == v:
+            out[k] = min(max(v, low), high)
+    if m.get("changeOn") in CHANGE_ON:
+        out["changeOn"] = m["changeOn"]
+    return out
+
+
+def clean_names(x):
+    """A list of preset names: text only, each once."""
+    names = [n for n in x if isinstance(n, str) and 0 < len(n) <= 300] if isinstance(x, list) else []
+    return list(dict.fromkeys(names))[:MAX_IN_LIST]
+
+
+def list_name(x):
+    return " ".join(x.split())[:LIST_NAME].strip() if isinstance(x, str) else ""
+
+
+class Favorites:
+    """Named lists of presets, shared by every channel (each channel chooses which one it plays)."""
+
+    def __init__(self, saved):
+        self.lists = {}
+        for name, presets in (saved.items() if isinstance(saved, dict) else ()):
+            if list_name(name) and len(self.lists) < MAX_LISTS:
+                self.lists[list_name(name)] = clean_names(presets)
+
+    def change(self, m):
+        """Carries out {"op": ..., "name": ...}. The (old name, new name) it touched, or None if it can't."""
+        op, name = m.get("op"), list_name(m.get("name"))
+        if not name:
+            return None
+        preset = clean_names([m.get("preset")])
+        if op == "create" and name not in self.lists and len(self.lists) < MAX_LISTS:
+            self.lists[name] = preset
+            return name, name
+        if name not in self.lists:
+            return None
+        if op == "add" and preset and len(self.lists[name]) < MAX_IN_LIST:
+            self.lists[name] = clean_names(self.lists[name] + preset)
+        elif op == "remove" and preset:
+            self.lists[name] = [p for p in self.lists[name] if p != preset[0]]
+        elif op == "delete":
+            del self.lists[name]
+            return name, ""
+        elif op == "rename":
+            to = list_name(m.get("to"))
+            if not to or (to in self.lists and to != name):
+                return None
+            self.lists = {to if k == name else k: v for k, v in self.lists.items()}
+            return name, to
+        else:
+            return None
+        return name, name
 
 
 def slug(name):
@@ -329,8 +393,11 @@ class Channel:
             self.device = spec["device"]
         else:
             self.device = ""
-        self.settings = {k: v for k, v in state["settings"].items() if k in TUNING} \
-            if isinstance(state.get("settings"), dict) else {}
+        self.settings = clean_settings(state["settings"]) if isinstance(state.get("settings"), dict) else {}
+        self.playing = list_name(state.get("playing"))      # the list of favorites presets come from; "" = all
+        if self.playing not in r.favorites.lists:
+            self.playing = ""
+        self.slow = clean_names(state.get("slow"))          # found too slow on this machine (minFps)
         if self.player and "delayMs" not in self.settings:
             self.settings["delayMs"] = 0           # the plugin's frames are already timed to the sound
 
@@ -358,11 +425,12 @@ class Channel:
 
     def control_state(self):
         return {"type": "control", "channel": self.id, "device": self.device, "sources": self.source_list(),
-                "settings": self.tuning(),
+                "settings": self.tuning(), "lists": self.r.favorites.lists, "playing": self.playing,
                 "player": None if not self.feed else {"name": self.player, "state": self.feed.state}}
 
     def state(self):
-        return {"device": self.device, "settings": self.settings, "mac": self.mac}
+        return {"device": self.device, "settings": self.settings, "mac": self.mac, "playing": self.playing,
+                "slow": self.slow}
 
     async def send_want(self):
         for ws, info in list(self.sources.items()):
@@ -387,10 +455,27 @@ class Channel:
     async def command(self, m):
         """A command from the listened-to device or a controller, for the page."""
         if m.get("type") == "settings":
-            self.settings = {k: m[k] for k in TUNING if m.get(k) is not None}
+            # only what it names: a page that doesn't know a setting must not reset it
+            self.settings = {**self.settings, **clean_settings(m)}
             self.r.save_state()
             await self.control_changed()
+            m = {"type": "settings", **self.tuning()}
+        elif m.get("type") == "list":
+            return await self.r.change_lists(self, m)
+        elif m.get("type") in ("pool", "slow", "run", "config"):
+            return                     # the app's own messages to the page
         await self.to_page(m)          # next / prev / preset / title / settings / forget_slow
+
+    async def send_pool(self):
+        """Tell the page which presets to choose from: the list being played, or all (null)."""
+        await self.to_page({"type": "pool", "names": self.r.favorites.lists.get(self.playing) or None})
+
+    def heard_slow(self, names):
+        """Remember the presets the page found too slow, so a restart doesn't have to find them again."""
+        names = clean_names(names)
+        if set(names) != set(self.slow):
+            self.slow = names
+            self.r.save_state()
 
     async def to_sources(self, m):
         text = json.dumps(m)
@@ -483,6 +568,7 @@ class Renderer:
         token = str(opts.get("music_assistant_token") or "").strip()
         self.ma = MusicAssistant(ma, token) if ma and token else None
         state = load_state()
+        self.favorites = Favorites(state.get("lists"))
         chstate = state.get("channels") if isinstance(state.get("channels"), dict) else {}
         specs = channel_specs(opts)
         if not chstate and specs[0]["id"] == "main":        # the state file of 0.3.x: one channel
@@ -494,9 +580,36 @@ class Renderer:
     def save_state(self):
         try:
             STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-            STATE_FILE.write_text(json.dumps({"channels": {c.id: c.state() for c in self.channels}}))
+            # written beside it first: a power cut must not cost the lists
+            new = STATE_FILE.with_name(STATE_FILE.name + ".new")
+            new.write_text(json.dumps({"channels": {c.id: c.state() for c in self.channels},
+                                       "lists": self.favorites.lists}))
+            new.replace(STATE_FILE)
         except OSError as err:
             log(f"Could not save {STATE_FILE}: {err}")
+
+    async def change_lists(self, channel, m):
+        """A settings page's change to the favorites: {"type": "list", "op": create | add | remove | rename |
+        delete | play, "name": ..., "preset": ..., "to": ...}. play with an empty name plays all presets."""
+        if m.get("op") == "play":
+            name = list_name(m.get("name"))
+            if name and name not in self.favorites.lists:
+                return
+            channel.playing = name
+            changed = [channel]
+        else:
+            touched = self.favorites.change(m)
+            if touched is None:
+                await channel.control_changed()         # show the page what there really is
+                return
+            changed = [c for c in self.channels if c.playing == touched[0]]
+            for c in changed:
+                c.playing = touched[1]
+        self.save_state()
+        for c in changed:
+            await c.send_pool()
+        for c in self.channels:
+            await c.control_changed()
 
     def channel(self, request):
         """The channel a request is for (?channel=…), or None."""
@@ -516,6 +629,8 @@ class Renderer:
                             "jpeg_quality": o["jpeg_quality"], "channels": len(self.channels)})
         for c in self.channels:
             await c.to_page({"type": "settings", **c.tuning()})
+            await c.to_page({"type": "slow", "names": c.slow})
+            await c.send_pool()
             await c.to_page({"type": "run", "on": bool(c.viewers)})
         try:
             async for msg in ws:
@@ -534,6 +649,8 @@ class Renderer:
                         i = m.pop("ch", 0)
                         if isinstance(i, int) and 0 <= i < len(self.channels):
                             self.channels[i].status = m
+                            if "slow" in m:
+                                self.channels[i].heard_slow(m["slow"])
                             await self.channels[i].to_sources(m)
                     elif m.get("type") == "nogl":
                         log(f"No WebGL 2 ({m.get('error', '')})")
@@ -616,7 +733,7 @@ class Renderer:
                     self.save_state()
                     await c.send_want()
                     await c.control_changed()
-                elif m.get("type") in ("settings", "next", "prev", "preset", "forget_slow", "title"):
+                elif m.get("type") in ("settings", "next", "prev", "preset", "forget_slow", "title", "list"):
                     await c.command(m)
         finally:
             c.controllers.discard(ws)
