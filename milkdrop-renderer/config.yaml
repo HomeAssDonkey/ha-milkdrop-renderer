@@ -4,7 +4,7 @@ slug: milkdrop_renderer
 description: >-
   Draws the Milkdrop visualizer on this machine's GPU and streams it to a
   kiosk or screen, so the screen only has to show a small video.
-url: https://github.com/A7QG59F2/ha-milkdrop-renderer
+url: https://github.com/HomeAssDonkey/ha-milkdrop-renderer
 arch:
   - amd64
   - aarch64
