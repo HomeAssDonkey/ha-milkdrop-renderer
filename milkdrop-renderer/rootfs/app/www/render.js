@@ -10,6 +10,10 @@ const cfg = { w: 640, h: 400, fps: 30, quality: 0.8 };
 let ws = null, gl = "", bc = null, presets = {}, presetNames = [];
 const chans = [];
 
+// The browser draws 60 times a second, so a frame comes every 2nd, 3rd… of
+// those: 25 asked for comes out as 20. What can really be reached:
+const reach = () => 60 / Math.max(1, Math.ceil((1000 / cfg.fps - 2) / (1000 / 60)));
+
 class Chan {
   constructor(i) {
     this.i = i;
@@ -22,6 +26,7 @@ class Chan {
       slow: new Set(), busy: false, frames: 0, fpsT: 0, shownFps: 0, last: 0,
       ring: new Int16Array(1 << 17), written: 0, rate: 48000, lastPush: 0, timeBytes: new Uint8Array(1024),
       wave: new Uint8Array(1024), lastWave: 0, lastBeat: 0,
+      changeOn: "beat", only: null, bass: 0, lastHeard: 0,
     });
     this.viz = bc.createVisualizer(new AudioContext(), this.canvas, {
       width: cfg.w, height: cfg.h, pixelRatio: 1, textureRatio: 1,
@@ -42,10 +47,29 @@ class Chan {
     this.wave.set(new Uint8Array(buf, 0, Math.min(1024, buf.byteLength)));
     this.lastWave = performance.now();
   }
-  beat() {
+  // Beats from Music Assistant (bit 0 of flags: the first beat of a bar). It
+  // knows them for tracks it has analysed, not for live radio.
+  beat(flags) {
     this.lastBeat = performance.now();
-    // a preset change that is due waits for the beat
-    if (this.cycle > 0 && this.lastBeat - this.loaded > this.cycle * 1000) this.next();
+    this.onBeat(this.lastBeat, !!(flags & 1));
+  }
+  // a preset change that is due waits for the beat, or for the downbeat
+  onBeat(now, down) {
+    if (this.changeOn === "clock" || !(this.cycle > 0) || now - this.loaded <= this.cycle * 1000) return;
+    if (this.changeOn === "beat") this.next();
+    else if (down) this.next(0.3); // quick, so the change is seen on the downbeat
+  }
+  // Without those, listen for the beat: a jump in the bass. It can't tell which
+  // beat starts a bar, so for "downbeat" any clear beat has to do.
+  listen(a, t) {
+    let y = 0, e = 0;
+    for (let i = 0; i < a.length; i++) { y += 0.02 * (a[i] - 128 - y); e += y * y; }
+    e /= a.length;
+    const jump = e > 4 && e > this.bass * 1.5 && t - this.lastHeard > 280;
+    this.bass += 0.03 * (e - this.bass);
+    if (!jump) return;
+    this.lastHeard = t;
+    if (t - this.lastBeat > 4000) this.onBeat(t, true);
   }
   samples() {
     const now = performance.now(), tb = this.timeBytes;
@@ -62,9 +86,16 @@ class Chan {
   }
 
   // ── presets ──────────────────────────────────────────────────────────────
-  next(blend = 2.5, step = 1) {
-    const list = this.names.filter((n) => !this.slow.has(n));
-    const pool = list.length ? list : this.names;
+  // With little time between changes the fade is shorter, and so is the time a
+  // preset is judged in (choose), so that it is done before the next change.
+  fits(secs, share) { return this.cycle > 0 ? Math.min(secs, this.cycle * share) : secs; }
+  next(blend = this.fits(2.5, 0.25), step = 1) {
+    // the list being played, if any of it exists here; without the slow ones, unless all are
+    const mine = this.only ? this.names.filter((n) => this.only.has(n)) : [];
+    const from = mine.length ? mine : this.names;
+    const list = from.filter((n) => !this.slow.has(n));
+    const pool = list.length ? list : from;
+    if (pool.length === 1 && pool[0] === this.names[this.idx]) { this.loaded = performance.now(); return; }
     const cur = pool.indexOf(this.names[this.idx]);
     this.choose(pool[((cur < 0 ? -1 : cur) + step + pool.length) % pool.length], blend, true);
   }
@@ -73,13 +104,19 @@ class Chan {
     this.idx = this.names.indexOf(name);
     this.viz.loadPreset(presets[name], blend);
     this.loaded = performance.now();
-    this.judgeFrom = judge && this.minFps > 0 ? this.loaded + blend * 1000 + 1500 : Infinity;
+    this.judgeFrom = judge && this.minFps > 0 && !this.slow.has(name) ? this.loaded + (blend + this.fits(1.5, 0.15)) * 1000 : Infinity;
     this.judgeFrames = 0;
     this.status();
   }
   status() {
     send({ type: "status", ch: this.i, gl, preset: this.names[this.idx] || "",
-      fps: Math.round(this.shownFps * 10) / 10, presets: presetNames, slow: [...this.slow] });
+      fps: Math.round(this.shownFps * 10) / 10, maxFps: Math.round(reach()), presets: presetNames,
+      slow: [...this.slow], beats: this.beats() });
+  }
+  // where the beats come from right now: "music" (Music Assistant), "heard" or ""
+  beats() {
+    const now = performance.now();
+    return now - this.lastBeat < 4000 ? "music" : now - this.lastHeard < 4000 ? "heard" : "";
   }
   resize() {
     this.canvas.width = cfg.w; this.canvas.height = cfg.h;
@@ -90,6 +127,7 @@ class Chan {
     if (!this.run || t - this.last < 1000 / cfg.fps - 2) return;
     this.last = t;
     const a = this.samples();
+    this.listen(a, t);
     this.viz.render({ audioLevels: { timeByteArray: a, timeByteArrayL: a, timeByteArrayR: a } });
     // Snapshot now (the WebGL buffer is only valid in this task); skip a frame
     // if the last one is still being encoded or sent.
@@ -114,14 +152,15 @@ class Chan {
     if (t > this.judgeFrom) {
       this.judgeFrames++;
       const secs = (t - this.judgeFrom) / 1000;
-      if (secs >= 3) {
+      if (secs >= this.fits(3, 0.5)) {
         this.judgeFrom = Infinity;
-        if (this.judgeFrames / secs < this.minFps) { this.slow.add(this.names[this.idx]); this.next(0); return; }
+        // asking for more than can be reached would skip every preset
+        if (this.judgeFrames / secs < Math.min(this.minFps, reach() * 0.9)) { this.slow.add(this.names[this.idx]); this.next(0); return; }
       }
     }
-    // without beats (or when none come), change by the clock
+    // by the clock if that is the setting, if there are no beats, or if the right one doesn't come
     const over = t - this.loaded - this.cycle * 1000;
-    if (this.cycle > 0 && over > 0 && (t - this.lastBeat > 4000 || over > 8000)) this.next();
+    if (this.cycle > 0 && over > 0 && (this.changeOn === "clock" || !this.beats() || over > 8000)) this.next();
   }
 
   handle(m) {
@@ -129,12 +168,25 @@ class Chan {
       case "run": this.run = !!m.on; this.fpsT = performance.now(); this.frames = 0; break;
       case "settings":
         if (m.cycle != null) this.cycle = Number(m.cycle);
-        if (m.minFps != null) this.minFps = Number(m.minFps);
+        if (m.minFps != null && Number(m.minFps) !== this.minFps) {
+          if (this.tuned) { this.slow.clear(); this.status(); } // another limit: judge them again
+          this.minFps = Number(m.minFps);
+        }
+        if (m.changeOn) this.changeOn = m.changeOn;
+        this.tuned = true;
         if (m.delayMs != null) this.delayMs = Number(m.delayMs);
         break;
       case "next": this.next(0, 1); break;
       case "prev": this.next(0, -1); break;
       case "preset": this.slow.delete(m.name); this.choose(m.name); break;
+      case "pool": {
+        this.only = Array.isArray(m.names) && m.names.length ? new Set(m.names) : null;
+        // a list that was just chosen shows at once
+        const here = this.only && this.names.some((n) => this.only.has(n));
+        if (here && !this.only.has(this.names[this.idx])) this.next(0.5);
+        break;
+      }
+      case "slow": for (const n of m.names || []) if (presets[n]) this.slow.add(n); this.status(); break;
       case "forget_slow": this.slow.clear(); this.status(); break;
       case "title": try { if (m.title) this.viz.launchSongTitleAnim(m.title); } catch { /* optional */ } break;
       case "status": this.status(); break;
@@ -176,7 +228,7 @@ function connect() {
       // copy past the two header bytes, so the samples start on an even offset
       if (kind === 1 && e.data.byteLength > 6) ch.push(e.data.slice(2));
       else if (kind === 2) ch.setWave(e.data.slice(2));
-      else if (kind === 3) ch.beat();
+      else if (kind === 3) ch.beat(new Uint8Array(e.data)[2] || 0);
       return;
     }
     const m = JSON.parse(e.data);

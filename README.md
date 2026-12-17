@@ -5,7 +5,7 @@ streams it, as a small video, to a kiosk or screen that is too weak to draw it i
 from Music Assistant's MilkDrop Visualizer plugin (or from a device that sends it), with a separate visualizer
 (channel) per speaker.
 
-Add it in **Settings → Apps → App store → ⋮ → Repositories** with `https://github.com/A7QG59F2/ha-milkdrop-renderer`,
+Add it in **Settings → Apps → App store → ⋮ → Repositories** with `https://github.com/HomeAssDonkey/ha-milkdrop-renderer`,
 then install **Milkdrop renderer**. Setup and options: [milkdrop-renderer/DOCS.md](milkdrop-renderer/DOCS.md).
 
 ## Tests

@@ -4,6 +4,24 @@ Newest first.
 
 ## Unreleased
 
+- **The repository moved to the `HomeAssDonkey` GitHub organisation.** Links and clone addresses in this repo now use `HomeAssDonkey/…` instead of `A7QG59F2/…`. The old addresses still redirect, so nothing breaks in the meantime.
+  After merging: in Home Assistant, replace the old add-on repository address with the new `https://github.com/HomeAssDonkey/ha-milkdrop-renderer` one (Settings → Apps → App store → ⋮ → Repositories), then reload the store.
+
+## 0.6.0
+
+- **Lists of favorite presets**, shared by all channels. A channel can play one list, and then only its presets come up.
+- **Switch on the downbeat** (`changeOn`: `beat` as before, `downbeat`, or `clock`). The time between presets (`cycle`)
+  is now the least time: once it is up, the switch waits for the beat you chose. Music Assistant only knows the bars of
+  tracks it has analysed, not of live radio; there the app listens for a strong beat itself.
+- **Skipping slow presets works with short times too.** With less than about 7 seconds between presets, a slow one was
+  never measured long enough to be skipped. Skipped presets are now remembered across restarts, and a minimum higher
+  than the app can reach no longer skips everything.
+- The status says the highest frame rate that can be reached. The browser draws 60 times a second and can only use
+  every 2nd, 3rd… of those, so `fps: 25` really gives 20, and `fps: 30` gives 30.
+- A settings page that sends only some settings no longer resets the others.
+
+  After merging: update the app. To get more than 20 frames a second, set `fps` to 30.
+
 ## 0.5.0
 
 - **Music Assistant's own MilkDrop Visualizer plugin feeds the visualizer** (`music_assistant`,

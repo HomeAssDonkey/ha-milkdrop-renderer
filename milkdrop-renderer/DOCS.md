@@ -47,7 +47,7 @@ when it is heard. When nobody has watched for 30 seconds it lets go. Music a pro
 | Option | Default | |
 |---|---|---|
 | `width`, `height` | 640, 400 | Size Milkdrop is drawn at; the kiosk scales it up |
-| `fps` | 30 | Frames a second, at most |
+| `fps` | 30 | Frames a second, at most. It comes out as 60, 30, 20, 15…: 25 gives 20 |
 | `jpeg_quality` | 80 | Picture quality of the stream (30–95) |
 | `gpu` | true | Draw on the GPU (Intel/AMD through `/dev/dri`, Vulkan). Off = software (SwiftShader) only |
 | `music_assistant` | *(empty)* | Your Music Assistant server: `192.0.2.5`, `192.0.2.5:8095` or `http://…` |
@@ -70,7 +70,9 @@ Each costs about as much GPU as the single visualizer did, so 2–3 at 640×400 
 with more, lower the size or `fps`.
 
 Presets change on a beat when Music Assistant knows the track's beats (it works them out a few seconds into a track);
-otherwise by the clock, as before. A channel fed by Music Assistant starts with an audio delay of 0, because its
+for anything else, such as live radio, the app listens for a strong beat itself. `changeOn` chooses: `beat`,
+`downbeat` (the first beat of a bar; a heard beat counts too, as that can't tell the bars) or `clock` (don't wait).
+`cycle` is the least time between two presets, and 0 never changes them. A channel fed by Music Assistant starts with an audio delay of 0, because its
 frames already come timed to the sound; if a speaker reports its position late (some do), raise it.
 
 ## The built-in player (old way)
@@ -111,13 +113,18 @@ app's own storage across restarts; "Any device" restores the old behaviour.
 `/control` (`/control?channel=garage`) is a WebSocket for a settings page (no audio). It sends the channel's state
 (`control`: the channel, the chosen device, the sources it can see, the tuning, and `player`: the Music Assistant
 player and what its feed is doing; `status`: presets, what it draws with, frames a second) and takes the same
-commands as `/audio` (`settings` with `cycle`, `minFps`, `delayMs`; `next`, `prev`, `preset`, `forget_slow`) plus
+commands as `/audio` (`settings` with any of `cycle`, `minFps`, `delayMs`, `changeOn`; `next`, `prev`, `preset`, `forget_slow`) plus
 `{"type":"source","device":"player-1"}` (empty = any device). The tuning is kept across restarts too.
+
+Favorites are named lists of presets, the same ones for every channel. `control` has them as `lists`, and the one this
+channel plays as `playing` (empty = all presets). `{"type":"list","op":…,"name":…}` changes them: `create` (with a
+`preset` if you like), `add` and `remove` (with `preset`), `rename` (with `to`), `delete`, and `play` (an empty name plays
+all presets).
 
 ## Network
 
 Port 8190 on the Home Assistant machine (8098 inside the app; Music Assistant uses 8097 and
 another app may use 8098 on the machine): `/stream` (the picture), `/audio` (the devices' link), `/control` (settings pages), `/status` (JSON) and `/` (a page to watch
-the stream in a browser). There's no login: anyone on your network can watch the visualizer or send it audio,
+the stream in a browser). There's no login: anyone on your network can watch the visualizer, send it audio, or change its settings and favorites,
 nothing more. To use another port, change it under the app's **Network** section and
 point the audio device and the kiosk at the new port.
