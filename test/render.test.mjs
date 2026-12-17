@@ -7,13 +7,19 @@ import vm from "node:vm";
 
 const code = readFileSync(new URL("../milkdrop-renderer/rootfs/app/www/render.js", import.meta.url), "utf8");
 
-function page({ fps = 25, every = () => 1 } = {}) {
+function page({ fps = 25, every = () => 1 } = {}) { // the picture is 64×40 unless told
   let now = 1000, tick = null, sock = null, ticks = 0;
   const shown = [], sent = [];
   const names = ["a", "b", "c", "d", "e", "f"];
   const presets = Object.fromEntries(names.map((n) => [n, { n }]));
   const viz = { loadPreset: (p, blend) => shown.push({ at: now, name: p.n, blend }), render() {}, setRendererSize() {} };
-  const canvas = () => ({ getContext: () => ({ getExtension: () => null }), toBlob() {} });
+  // a 2D context that draws nothing; text is 8 px a letter
+  const ctx2d = new Proxy({}, { get: (_, k) => (k === "measureText" ? (s) => ({ width: String(s).length * 8 }) : () => {}), set: () => true });
+  const blobs = [];
+  const canvas = () => ({
+    getContext: (kind) => (kind === "2d" ? ctx2d : { getExtension: () => null }),
+    toBlob(f) { blobs.push(this); f(null); },
+  });
   class WS {
     constructor() { sock = this; this.readyState = 1; this.bufferedAmount = 0; }
     send(t) { if (typeof t === "string") sent.push(JSON.parse(t)); }
@@ -28,7 +34,11 @@ function page({ fps = 25, every = () => 1 } = {}) {
   say({ type: "config", width: 64, height: 40, fps, channels: 1 });
   say({ type: "run", on: true });
   return {
-    shown, sent, say, names,
+    shown, sent, say, names, blobs,
+    touch(gesture, x = 0.5, y = 0.5) {
+      sock.onmessage({ data: JSON.stringify({ ch: 0, type: "touch", id: ++ticks, gesture, x, y }) });
+      return sent.filter((m) => m.type === "touched").at(-1).close;
+    },
     bytes: (kind, ...b) => sock.onmessage({ data: new vm.Script("x => x").runInNewContext({}) && toBuffer([0, kind, ...b]) }),
     status: () => sent.filter((m) => m.type === "status").at(-1),
     // 60 ticks a second; every(name) > 1 makes that preset heavy: only each nth tick comes
@@ -136,4 +146,49 @@ test("a minimum above what the settings allow does not skip everything", () => {
   assert.equal(p.status().maxFps, 20); // 25 asked for: every third tick of 60
   assert.ok(Math.abs(p.status().fps - 20) < 0.6);
   assert.deepEqual(p.status().slow, []);
+});
+
+test("the buttons in the picture: hold shows them, taps press them, and a tap on nothing leaves", () => {
+  const p = page({ fps: 30 });
+  p.say({ type: "pool", names: null, lists: {}, playing: "" });
+  p.run(1);
+  const plain = p.blobs.at(-1);
+  assert.equal(p.touch("tap"), true, "nothing showing: leave Milkdrop");
+  const before = p.shown.length;
+  assert.equal(p.touch("next"), false);
+  assert.equal(p.shown.length, before + 1, "a swipe changes the preset");
+  assert.equal(p.touch("hold"), false);
+  p.run(0.2);
+  assert.notEqual(p.blobs.at(-1), plain, "the picture now has the buttons drawn over it");
+  // 64×40 picture: u = 11, bottom row at y 40 - 6.6 - 25 ≈ 8…34; ☆ Favorite is the third button
+  const does = () => p.sent.filter((m) => m.type === "do").map((m) => m.m);
+  assert.equal(p.touch("tap", 0.5, 0.05), false, "on the picture: only hides them");
+  assert.equal(p.touch("tap"), true, "then a tap leaves");
+  p.touch("hold");
+  p.run(0.1);
+  assert.equal(does().length, 0);
+  p.run(25);
+  assert.equal(p.touch("tap"), true, "they hide by themselves after a while");
+});
+
+test("the buttons send what they do to the app, which keeps it", () => {
+  const p = page({ fps: 30, w: 720, h: 450 });
+  p.say({ type: "config", width: 720, height: 450, fps: 30, channels: 1 });
+  p.say({ type: "pool", names: null, lists: { Favorites: ["a"] }, playing: "" });
+  p.touch("hold");
+  p.run(0.1);
+  const at = (x, y) => p.touch("tap", x / 720, y / 450);
+  const does = () => p.sent.filter((m) => m.type === "do").map((m) => m.m);
+  at(175, 417); p.run(0.1); // ☆ Favorite
+  at(100, 353); p.run(0.1); // New list with it
+  assert.deepEqual(does().at(-1), { type: "list", op: "create", name: "Favorites 2", preset: p.shown.at(-1).name });
+  at(650, 417); p.run(0.1); // Settings
+  at(674, 199); p.run(0.1); // + beside "Skip presets slower than"
+  const set = does().at(-1);
+  assert.equal(set.type, "settings");
+  assert.equal(set.minFps, 5);
+  at(674, 250); p.run(0.1); // + beside the least time
+  assert.equal(does().at(-1).cycle, 35);
+  at(560, 353); p.run(0.1); // On the downbeat
+  assert.equal(does().at(-1).changeOn, "downbeat");
 });

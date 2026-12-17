@@ -121,10 +121,18 @@ channel plays as `playing` (empty = all presets). `{"type":"list","op":…,"name
 `preset` if you like), `add` and `remove` (with `preset`), `rename` (with `to`), `delete`, and `play` (an empty name plays
 all presets).
 
+## Screens that show the picture themselves (`/touch`)
+
+A screen that plays `/stream` with no web page of its own (a thin screen board) can't draw buttons, so the app draws
+them into that channel's picture. The screen sends its touches: `POST /touch?channel=garage` with
+`{"gesture": "tap" | "hold" | "next" | "prev", "x": 0…1, "y": 0…1}`. Hold shows or hides the buttons, a tap presses
+one, next and prev change the preset. The answer `{"close": true}` means the tap was on no button with none showing:
+the screen is to leave the visualizer. Everyone watching that channel sees the buttons while they show.
+
 ## Network
 
 Port 8190 on the Home Assistant machine (8098 inside the app; Music Assistant uses 8097 and
-another app may use 8098 on the machine): `/stream` (the picture), `/audio` (the devices' link), `/control` (settings pages), `/status` (JSON) and `/` (a page to watch
+another app may use 8098 on the machine): `/stream` (the picture), `/audio` (the devices' link), `/control` (settings pages), `/touch` (screens' touches), `/status` (JSON) and `/` (a page to watch
 the stream in a browser). There's no login: anyone on your network can watch the visualizer, send it audio, or change its settings and favorites,
 nothing more. To use another port, change it under the app's **Network** section and
 point the audio device and the kiosk at the new port.
