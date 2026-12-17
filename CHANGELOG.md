@@ -4,6 +4,9 @@ Newest first.
 
 ## Unreleased
 
+- **The repository moved to the `HomeAssDonkey` GitHub organisation.** Links and clone addresses in this repo now use `HomeAssDonkey/…` instead of `A7QG59F2/…`. The old addresses still redirect, so nothing breaks in the meantime.
+  After merging: in Home Assistant, replace the old add-on repository address with the new `https://github.com/HomeAssDonkey/ha-milkdrop-renderer` one (Settings → Apps → App store → ⋮ → Repositories), then reload the store.
+
 ## 0.6.0
 
 - **Lists of favorite presets**, shared by all channels. A channel can play one list, and then only its presets come up.
