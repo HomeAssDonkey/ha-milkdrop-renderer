@@ -28,6 +28,7 @@ class Chan {
       wave: new Uint8Array(1024), lastWave: 0, lastBeat: 0,
       changeOn: "beat", only: null, bass: 0, lastHeard: 0,
     });
+    this.menu = new Menu(this);
     this.viz = bc.createVisualizer(new AudioContext(), this.canvas, {
       width: cfg.w, height: cfg.h, pixelRatio: 1, textureRatio: 1,
     });
@@ -133,7 +134,9 @@ class Chan {
     // if the last one is still being encoded or sent.
     if (!this.busy && ws?.readyState === 1 && ws.bufferedAmount < 2e6 * chans.length) {
       this.busy = true;
-      this.canvas.toBlob(async (b) => {
+      // the buttons, if they show, drawn over the picture now, while it is still there
+      const shot = this.menu.active(t) ? this.menu.paint(this.canvas, t) : this.canvas;
+      shot.toBlob(async (b) => {
         if (b && ws?.readyState === 1) {
           const jpeg = new Uint8Array(await b.arrayBuffer());
           const out = new Uint8Array(jpeg.length + 1);
@@ -179,7 +182,10 @@ class Chan {
       case "next": this.next(0, 1); break;
       case "prev": this.next(0, -1); break;
       case "preset": this.slow.delete(m.name); this.choose(m.name); break;
+      case "touch": send({ type: "touched", id: m.id, close: this.menu.touch(m.gesture, m.x, m.y, performance.now()) }); break;
       case "pool": {
+        this.menu.lists = m.lists && typeof m.lists === "object" ? m.lists : {};
+        this.menu.playing = m.playing || "";
         this.only = Array.isArray(m.names) && m.names.length ? new Set(m.names) : null;
         // a list that was just chosen shows at once
         const here = this.only && this.names.some((n) => this.only.has(n));
@@ -192,6 +198,239 @@ class Chan {
       case "status": this.status(); break;
     }
   }
+}
+
+// ── Buttons in the picture ──────────────────────────────────────────────────
+// For a screen that shows the stream itself (a thin screen board), which can't
+// draw buttons of its own: they are drawn into the picture it is sent. The
+// board passes on its touches (POST /touch): hold shows or hides them, a tap
+// presses one, and a tap on the picture hides them, or leaves Milkdrop when
+// none show (renderer.py tells the board). A swipe changes the preset and
+// shows its name for a moment. Only drawn while they show.
+const HIDE_MS = 20000, FLASH_MS = 3000;
+const pretty = (n) => String(n || "").replace(/\.milk$/i, "");
+const CHANGE_ON = [["clock", "Right away"], ["beat", "On a beat"], ["downbeat", "On the downbeat"]];
+function newListName(lists) {
+  if (!lists.Favorites) return "Favorites";
+  let n = 2;
+  while (lists[`Favorites ${n}`]) n++;
+  return `Favorites ${n}`;
+}
+function stepSeconds(v, way) {
+  v = Math.round(Number(v) || 0);
+  const by = way > 0 ? (v < 10 ? 1 : 5) : v <= 10 ? 1 : 5;
+  return Math.min(600, Math.max(0, v + way * by));
+}
+function stepFps(v, way, max) {
+  const next = Math.round(Number(v) || 0) + way;
+  if (next < 5) return way > 0 ? 5 : 0;
+  return Math.min(next, Math.max(5, Math.round(max)));
+}
+const seconds = (s) => (!s ? "never" : s < 60 ? `${s} s` : `${Math.floor(s / 60)} min${s % 60 ? ` ${s % 60} s` : ""}`);
+
+class Menu {
+  constructor(ch) {
+    Object.assign(this, { ch, shown: false, panel: "", view: "", top: 0, sure: false, until: 0, flash: 0, hits: [], out: null, lists: {}, playing: "" });
+  }
+  active(now) {
+    if (this.shown && now > this.until) this.hide();
+    return this.shown || now < this.flash;
+  }
+  hide() { this.shown = false; this.panel = ""; this.sure = false; }
+  // a gesture from the board, x and y 0…1; true: the board is to leave Milkdrop
+  touch(g, x, y, now) {
+    if (g === "next" || g === "prev") {
+      this.ch.next(0, g === "next" ? 1 : -1);
+      this.flash = now + FLASH_MS;
+      if (this.shown) this.until = now + HIDE_MS;
+      return false;
+    }
+    if (g === "hold") {
+      if (this.shown) this.hide();
+      else { this.shown = true; this.until = now + HIDE_MS; }
+      return false;
+    }
+    if (!this.shown) return true;
+    this.until = now + HIDE_MS;
+    const px = x * cfg.w, py = y * cfg.h;
+    const hit = this.hits.find((h) => px >= h.x && px <= h.x + h.w && py >= h.y && py <= h.y + h.h);
+    if (hit) { if (hit.act !== this.confirm) this.sure = false; hit.act(); }
+    else if (this.panel) { this.panel = ""; this.sure = false; }
+    else this.hide();
+    return false;
+  }
+  do(m) { send({ type: "do", ch: this.ch.i, m }); }
+  list(m) { this.do({ type: "list", ...m }); }
+  settings(change) {
+    const c = this.ch;
+    this.do({ type: "settings", cycle: c.cycle, minFps: c.minFps, delayMs: c.delayMs, changeOn: c.changeOn, ...change });
+  }
+  open(p) { this.panel = this.panel === p ? "" : p; this.top = 0; this.sure = false; if (p === "presets") this.view = this.playing; }
+
+  // the picture with the buttons over it, on a 2D canvas of its own
+  paint(gl, now) {
+    const w = cfg.w, h = cfg.h;
+    if (!this.out || this.out.width !== w || this.out.height !== h) {
+      this.out = document.createElement("canvas");
+      this.out.width = w; this.out.height = h;
+    }
+    const g = this.out.getContext("2d");
+    g.drawImage(gl, 0, 0, w, h);
+    this.draw(g, w, h, now);
+    return this.out;
+  }
+
+  draw(g, w, h, now) {
+    const c = this.ch, u = Math.max(11, h / 24), H = Math.round(u * 2.3), pad = u * 0.7, gap = u * 0.45, m = u * 0.6;
+    const hits = (this.hits = []);
+    const font = (size, weight = 600) => (g.font = `${weight} ${Math.round(size)}px "DejaVu Sans", sans-serif`);
+    const fit = (s, max) => {
+      s = String(s);
+      if (g.measureText(s).width <= max) return s;
+      while (s.length > 1 && g.measureText(s + "…").width > max) s = s.slice(0, -1);
+      return s + "…";
+    };
+    const text = (s, x, y, align = "left", max = w) => {
+      g.textAlign = align; g.textBaseline = "middle";
+      s = fit(s, max);
+      g.lineWidth = Math.max(2, u / 5); g.strokeStyle = "rgba(0,0,0,.85)"; g.lineJoin = "round";
+      g.strokeText(s, x, y); g.fillStyle = "#fff"; g.fillText(s, x, y);
+    };
+    const box = (x, y, bw, bh, fill) => {
+      g.beginPath(); g.roundRect(x, y, bw, bh, u * 0.35);
+      if (fill) { g.fillStyle = fill; g.fill(); }
+      g.lineWidth = Math.max(1.5, u / 8); g.strokeStyle = "#fff"; g.stroke();
+    };
+    const size = (label) => g.measureText(label).width + pad * 2;
+    const button = (x, y, label, act, { on = false, width = size(label), off = false } = {}) => {
+      box(x, y, width, H, on ? "rgba(255,255,255,.25)" : "rgba(0,0,0,.35)");
+      g.globalAlpha = off ? 0.45 : 1;
+      text(label, x + width / 2, y + H / 2, "center", width - pad);
+      g.globalAlpha = 1;
+      if (!off) hits.push({ x, y, w: width, h: H, act });
+      return width;
+    };
+    const row = (x, y, items, right = false) => { // [label, act, opts]
+      font(u);
+      const sizes = items.map(([l, , o]) => o?.width ?? size(l));
+      let at = right ? x - sizes.reduce((a, b) => a + b, 0) - gap * (items.length - 1) : x;
+      items.forEach(([l, act, o], i) => { button(at, y, l, act, o); at += sizes[i] + gap; });
+    };
+
+    const now_ = c.names[c.idx] || "";
+    font(u * 1.15);
+    text(pretty(now_) || "No preset yet", m, m + u * 0.7, "left", w - m * 2 - (this.shown ? u * 6 : 0));
+    if (!this.shown) return;
+    font(u * 0.75, 500);
+    text(`${Math.round(c.shownFps)} fps${this.playing ? ` · playing ${this.playing}` : ""} · swipe for another`, m, m + u * 1.9, "left", w * 0.6);
+
+    row(w - m, m, [["Hide", () => this.hide()]], true);
+    const bottom = h - m - H;
+    const liked = Object.values(this.lists).some((l) => l.includes(now_));
+    row(m, bottom, [["◀", () => c.next(0, -1)], ["▶", () => c.next(0, 1)], [`${liked ? "★" : "☆"} Favorite`, () => this.open("favorite"), { on: this.panel === "favorite" }]]);
+    row(w - m, bottom, [["Presets", () => this.open("presets"), { on: this.panel === "presets" }], ["Settings", () => this.open("settings"), { on: this.panel === "settings" }]], true);
+
+    // a panel above the buttons
+    const pw = Math.min(w - m * 2, u * (this.panel === "favorite" ? 22 : 30)), top = m + u * 3, ph = bottom - gap - top;
+    const px = this.panel === "favorite" ? m : w - m - pw;
+    if (!this.panel) return;
+    font(u);
+    const lines = Math.max(1, Math.floor((ph - pad * 2 + gap) / (H + gap)));
+    const used = (n) => n * H + (n - 1) * gap + pad * 2;
+    const panel = (n) => { const ph2 = used(Math.min(n, lines)); const y = bottom - gap - ph2; box(px, y, pw, ph2, "rgba(0,0,0,.72)"); return y + pad; };
+    const inner = pw - pad * 2, x0 = px + pad;
+    const listRow = (y, label, act, opts = {}) => listRowAt(this, g, hits, x0, y, inner, H, gap, pad, u, label, act, opts, font, text, button, box);
+    const names = Object.keys(this.lists);
+
+    if (this.panel === "favorite") {
+      const has = (n) => this.lists[n].includes(now_);
+      const shown = names.slice(0, lines - 2);
+      let y = panel(shown.length + 2);
+      font(u * 0.85); text("Keep this preset in", x0, y + H / 2); y += H + gap;
+      for (const n of shown) {
+        listRow(y, `${has(n) ? "★" : "☆"} ${n}`, () => this.list({ op: has(n) ? "remove" : "add", name: n, preset: now_ }), { on: has(n), right: String(this.lists[n].length) });
+        y += H + gap;
+      }
+      font(u); button(x0, y, "New list with it", () => this.list({ op: "create", name: newListName(this.lists), preset: now_ }), { width: inner });
+      return;
+    }
+
+    if (this.panel === "settings") {
+      let y = panel(5);
+      const line = (label, value, act) => {
+        font(u); text(label, x0, y + H / 2, "left", act ? inner - H * 2 - u * 6.4 - gap : inner - u * 8);
+        if (act) {
+          const b = H;
+          button(x0 + inner - b, y, "+", () => act(1), { width: b });
+          font(u); text(value, x0 + inner - b - u * 3.2, y + H / 2, "center");
+          button(x0 + inner - b * 2 - u * 6.4, y, "−", () => act(-1), { width: b });
+        } else text(value, x0 + inner, y + H / 2, "right");
+        y += H + gap;
+      };
+      const rate = `Frame rate now: ${Math.round(c.shownFps)} of ${Math.round(reach())} fps`;
+      if (c.slow.size) { // a button to try the skipped ones again, beside the rate
+        const label = `Try ${c.slow.size} skipped again`;
+        font(u); const bw = Math.min(size(label), inner / 2);
+        text(rate, x0, y + H / 2, "left", inner - bw - gap);
+        button(x0 + inner - bw, y, label, () => this.do({ type: "forget_slow" }), { width: bw });
+        y += H + gap;
+      } else line(rate, "");
+      line("Skip presets slower than", c.minFps ? `${c.minFps} fps` : "off", (way) => this.settings({ minFps: stepFps(c.minFps, way, reach()) }));
+      line("Least time between switches", seconds(c.cycle), (way) => this.settings({ cycle: stepSeconds(c.cycle, way) }));
+      font(u); text("Then switch", x0, y + H / 2); y += H + gap;
+      const bw = (inner - gap * 2) / 3;
+      CHANGE_ON.forEach(([k, l], i) => { font(u * 0.85); button(x0 + i * (bw + gap), y, l, () => this.settings({ changeOn: k }), { on: c.changeOn === k, width: bw }); });
+      return;
+    }
+
+    // presets: the lists as tabs, then the chosen one's presets, a page at a time
+    if (this.view && !this.lists[this.view]) this.view = "";
+    const all = this.view ? this.lists[this.view] : presetNames;
+    let y = panel(lines);
+    const tabs = [["All", ""], ...names.map((n) => [n, n])];
+    font(u);
+    let tx = x0;
+    for (const [label, name] of tabs) {
+      const tw = Math.min(size(label), inner / 2);
+      if (tx + tw > x0 + inner - H) break;
+      button(tx, y, label, () => { this.view = name; this.top = 0; this.sure = false; }, { on: this.view === name, width: tw });
+      tx += tw + gap;
+    }
+    button(x0 + inner - H, y, "+", () => this.list({ op: "create", name: newListName(this.lists) }), { width: H });
+    y += H + gap;
+    const playingThis = this.playing === this.view;
+    const actions = [[playingThis ? (this.view ? "Playing only these" : "Playing all") : this.view ? "Play only these" : "Play all",
+      () => this.list({ op: "play", name: this.view }), { on: playingThis, off: !!this.view && !all.length }]];
+    if (this.view) actions.push([this.sure ? "Delete it?" : "Delete", (this.confirm = () => {
+      if (!this.sure) return void (this.sure = true);
+      this.list({ op: "delete", name: this.view }); this.view = ""; this.sure = false;
+    })]);
+    row(x0, y, actions);
+    y += H + gap;
+    const room = lines - 2, paging = all.length > room, n = paging ? room : all.length;
+    const per = paging ? room : n;
+    this.top = Math.min(Math.max(0, this.top), Math.max(0, all.length - per));
+    if (!all.length) { font(u * 0.8, 500); text("Nothing here yet: touch ☆ Favorite.", x0, y + H / 2, "left", inner); }
+    const listW = inner - (paging ? H + gap : 0);
+    for (let i = 0; i < per && this.top + i < all.length; i++) {
+      const p = all[this.top + i], yy = y + i * (H + gap);
+      const keep = { on: p === now_, right: c.slow.has(p) ? "slow" : "", remove: this.view ? () => this.list({ op: "remove", name: this.view, preset: p }) : null };
+      listRowAt(this, g, hits, x0, yy, listW, H, gap, pad, u, pretty(p), () => this.do({ type: "preset", name: p }), keep, font, text, button, box);
+    }
+    if (paging) {
+      font(u);
+      button(x0 + inner - H, y, "▲", () => (this.top -= per), { width: H, off: this.top === 0 });
+      button(x0 + inner - H, y + (per - 1) * (H + gap), "▼", () => (this.top += per), { width: H, off: this.top + per >= all.length });
+    }
+  }
+}
+function listRowAt(_menu, g, hits, x0, y, rw0, H, gap, pad, u, label, act, { on = false, right = "", remove = null }, font, text, button, box) {
+  const rw = rw0 - (remove ? H + gap : 0);
+  if (on) box(x0, y, rw, H, "rgba(255,255,255,.18)");
+  font(u); text(label, x0 + pad / 2, y + H / 2, "left", rw - pad - (right ? u * 3 : 0));
+  if (right) { font(u * 0.75, 500); text(right, x0 + rw - pad / 2, y + H / 2, "right"); }
+  hits.push({ x: x0, y, w: rw, h: H, act });
+  if (remove) { font(u); button(x0 + rw + gap, y, "×", remove, { width: H }); }
 }
 
 // ── Milkdrop: the engine once, then a channel per canvas ───────────────────

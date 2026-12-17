@@ -99,6 +99,9 @@ def load_state():
         return {}
 
 
+PAGE_DOES = ("settings", "list", "next", "prev", "preset", "forget_slow")   # what the picture's buttons may ask
+
+
 def clean_settings(m):
     """The known settings in m, with sound values only."""
     out = {}
@@ -468,7 +471,8 @@ class Channel:
 
     async def send_pool(self):
         """Tell the page which presets to choose from: the list being played, or all (null)."""
-        await self.to_page({"type": "pool", "names": self.r.favorites.lists.get(self.playing) or None})
+        await self.to_page({"type": "pool", "names": self.r.favorites.lists.get(self.playing) or None,
+                            "lists": self.r.favorites.lists, "playing": self.playing})
 
     def heard_slow(self, names):
         """Remember the presets the page found too slow, so a restart doesn't have to find them again."""
@@ -569,6 +573,7 @@ class Renderer:
         self.ma = MusicAssistant(ma, token) if ma and token else None
         state = load_state()
         self.favorites = Favorites(state.get("lists"))
+        self.touches, self.touch_id = {}, 0      # touches waiting for the page's answer
         chstate = state.get("channels") if isinstance(state.get("channels"), dict) else {}
         specs = channel_specs(opts)
         if not chstate and specs[0]["id"] == "main":        # the state file of 0.3.x: one channel
@@ -606,7 +611,7 @@ class Renderer:
             for c in changed:
                 c.playing = touched[1]
         self.save_state()
-        for c in changed:
+        for c in self.channels:         # every channel's buttons show the lists
             await c.send_pool()
         for c in self.channels:
             await c.control_changed()
@@ -652,6 +657,16 @@ class Renderer:
                             if "slow" in m:
                                 self.channels[i].heard_slow(m["slow"])
                             await self.channels[i].to_sources(m)
+                    elif m.get("type") == "touched":
+                        waiting = self.touches.get(m.get("id"))
+                        if waiting and not waiting.done():
+                            waiting.set_result(m.get("close") is True)
+                    elif m.get("type") == "do":
+                        # a button drawn in the picture (render.js): as from a settings page
+                        i, cmd = m.get("ch"), m.get("m")
+                        if isinstance(i, int) and 0 <= i < len(self.channels) and isinstance(cmd, dict) \
+                                and cmd.get("type") in PAGE_DOES:
+                            await self.channels[i].command(cmd)
                     elif m.get("type") == "nogl":
                         log(f"No WebGL 2 ({m.get('error', '')})")
                         if self.gpu:
@@ -664,6 +679,39 @@ class Renderer:
                 self.page = None
             log("Render page disconnected")
         return ws
+
+    async def touch(self, request):
+        """A touch on a screen that shows the picture itself (a thin screen board):
+        POST /touch?channel=… {"gesture": "tap" | "hold" | "next" | "prev", "x": 0…1, "y": 0…1}.
+        The picture's own buttons take it (render.js). Answers {"close": true} when it was a tap with no
+        button under it: the screen is to leave Milkdrop."""
+        c = self.channel(request)
+        if c is None:
+            raise web.HTTPNotFound(text="no such channel")
+        try:
+            m = await request.json()
+            g = m["gesture"]
+            x, y = (min(max(float(m.get(k, 0.5)), 0.0), 1.0) for k in ("x", "y"))
+        except (ValueError, KeyError, TypeError):
+            raise web.HTTPBadRequest(text="expected {gesture, x, y}") from None
+        if g not in ("tap", "hold", "next", "prev") or x != x or y != y:
+            raise web.HTTPBadRequest(text="unknown gesture")
+        close = g == "tap"
+        if self.page is None or self.page.closed:
+            if g in ("next", "prev"):
+                await c.command({"type": g})
+            return web.json_response({"close": close, "buttons": False})
+        self.touch_id += 1
+        tid = self.touch_id
+        self.touches[tid] = asyncio.get_running_loop().create_future()
+        try:
+            await c.to_page({"type": "touch", "id": tid, "gesture": g, "x": x, "y": y})
+            close = await asyncio.wait_for(self.touches[tid], 1.5)
+        except asyncio.TimeoutError:
+            pass
+        finally:
+            self.touches.pop(tid, None)
+        return web.json_response({"close": close, "buttons": True})
 
     async def to_page(self, m):
         if self.page is not None and not self.page.closed:
@@ -858,6 +906,7 @@ def main():
     app.router.add_get("/status", r.status_json)
     app.router.add_get("/audio", r.audio_ws)
     app.router.add_get("/control", r.control_ws)
+    app.router.add_post("/touch", r.touch)
     app.router.add_get("/page", r.page_ws)
     app.router.add_static("/", WWW)
     app.on_startup.append(r.start)

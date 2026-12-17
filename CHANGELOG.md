@@ -4,6 +4,18 @@ Newest first.
 
 ## Unreleased
 
+## 0.7.0
+
+- **Milkdrop's buttons are drawn into the picture**, for a screen that plays the stream itself (a thin screen board).
+  The board passes its touches on (`POST /touch`): hold shows or hides the buttons, a tap presses one, a swipe changes
+  the preset. Name and frame rate, previous and next, ☆ Favorite (keep the preset in a list, or a new list), Presets
+  (the lists, play only one, delete one) and Settings (skip slow presets, least time between switches, switch right
+  away, on a beat or on the downbeat). They hide after 20 seconds untouched, and cost nothing while hidden. Lists are
+  renamed in Brassworks Studio (Winamp's settings), where there is a keyboard.
+- Every channel is told when the lists change.
+
+  After merging: update the app. The board's player needs HA-ThinClient-Odroid-C2 `claude/renderer-buttons` to use this.
+
 - **The repository moved to the `HomeAssDonkey` GitHub organisation.** Links and clone addresses in this repo now use `HomeAssDonkey/…` instead of `A7QG59F2/…`. The old addresses still redirect, so nothing breaks in the meantime.
   After merging: in Home Assistant, replace the old add-on repository address with the new `https://github.com/HomeAssDonkey/ha-milkdrop-renderer` one (Settings → Apps → App store → ⋮ → Repositories), then reload the store.
 

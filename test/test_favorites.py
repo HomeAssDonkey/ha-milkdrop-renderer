@@ -65,7 +65,7 @@ async def main():
             st = await do(op="play", name="Favorites")
             assert st["playing"] == "Favorites"
             got = await drain(page)
-            assert last(got, "pool", 0)["names"] == ["a", "b"] and last(got, "pool", 1) is None, got
+            assert last(got, "pool", 0)["names"] == ["a", "b"] and last(got, "pool", 1)["names"] is None, got
             st = await do(op="rename", name="Favorites", to="Party")
             assert st["playing"] == "Party" and st["lists"] == {"Party": ["a", "b"]}, st
             await do(op="remove", name="Party", preset="a")
