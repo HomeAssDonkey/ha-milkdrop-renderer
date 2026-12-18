@@ -7,7 +7,7 @@ import vm from "node:vm";
 
 const code = readFileSync(new URL("../milkdrop-renderer/rootfs/app/www/render.js", import.meta.url), "utf8");
 
-function page({ fps = 25, every = () => 1 } = {}) { // the picture is 64×40 unless told
+function page({ fps = 25, every = () => 1, encodeMs = null } = {}) { // the picture is 64×40 unless told
   let now = 1000, tick = null, sock = null, ticks = 0;
   const shown = [], sent = [];
   const names = ["a", "b", "c", "d", "e", "f"];
@@ -15,10 +15,11 @@ function page({ fps = 25, every = () => 1 } = {}) { // the picture is 64×40 unl
   const viz = { loadPreset: (p, blend) => shown.push({ at: now, name: p.n, blend }), render() {}, setRendererSize() {} };
   // a 2D context that draws nothing; text is 8 px a letter
   const ctx2d = new Proxy({}, { get: (_, k) => (k === "measureText" ? (s) => ({ width: String(s).length * 8 }) : () => {}), set: () => true });
-  const blobs = [];
+  const blobs = [], pending = [];
   const canvas = () => ({
     getContext: (kind) => (kind === "2d" ? ctx2d : { getExtension: () => null }),
-    toBlob(f) { blobs.push(this); f(null); },
+    // without encodeMs a picture is never made; with it, each takes that long (a number, or a function of the time)
+    toBlob(f) { blobs.push(this); if (encodeMs == null) f(null); else pending.push({ f, due: now + (typeof encodeMs === "function" ? encodeMs(now) : encodeMs) }); },
   });
   class WS {
     constructor() { sock = this; this.readyState = 1; this.bufferedAmount = 0; }
@@ -41,6 +42,14 @@ function page({ fps = 25, every = () => 1 } = {}) { // the picture is 64×40 unl
     },
     bytes: (kind, ...b) => sock.onmessage({ data: new vm.Script("x => x").runInNewContext({}) && toBuffer([0, kind, ...b]) }),
     status: () => sent.filter((m) => m.type === "status").at(-1),
+    // like run, but pictures finish when their time is up, and are sent
+    async runEncoding(secs) {
+      for (const end = now + secs * 1000; now < end;) {
+        now += 1000 / 60; ticks++;
+        while (pending.length && pending[0].due <= now) await pending.shift().f({ arrayBuffer: async () => new ArrayBuffer(100) });
+        tick(now);
+      }
+    },
     // 60 ticks a second; every(name) > 1 makes that preset heavy: only each nth tick comes
     run(secs, each = () => {}) {
       for (const end = now + secs * 1000; now < end;) {
@@ -144,7 +153,7 @@ test("a minimum above what the settings allow does not skip everything", () => {
   p.say({ type: "settings", cycle: 6, changeOn: "clock", minFps: 24 });
   p.run(60);
   assert.equal(p.status().maxFps, 20); // 25 asked for: every third tick of 60
-  assert.ok(Math.abs(p.status().fps - 20) < 0.6);
+  assert.ok(Math.abs(p.status().drawFps - 20) < 0.6);
   assert.deepEqual(p.status().slow, []);
 });
 
@@ -191,4 +200,94 @@ test("the buttons send what they do to the app, which keeps it", () => {
   assert.equal(does().at(-1).cycle, 35);
   at(560, 353); p.run(0.1); // On the downbeat
   assert.equal(does().at(-1).changeOn, "downbeat");
+});
+
+test("the frame rate is what is sent: a slow encoder shows as dropped pictures, not as 30 fps", async () => {
+  const fast = page({ fps: 30, encodeMs: 20 });
+  await fast.runEncoding(10);
+  let st = fast.status();
+  assert.ok(Math.abs(st.fps - 30) < 1.5 && Math.abs(st.drawFps - 30) < 1.5, JSON.stringify(st));
+  assert.equal(st.dropped, 0);
+  assert.ok(st.encodeMs >= 15 && st.encodeMs <= 40, `encodeMs ${st.encodeMs}`);
+
+  const slow = page({ fps: 30, encodeMs: 40 }); // longer than the 33 ms between pictures: every other one is skipped
+  await slow.runEncoding(10);
+  st = slow.status();
+  assert.ok(Math.abs(st.drawFps - 30) < 1.5, `drawn ${st.drawFps}`);
+  assert.ok(st.fps > 12 && st.fps < 18, `sent ${st.fps}`);
+  assert.ok(st.dropped >= 24 && st.dropped <= 36, `dropped ${st.dropped} in 2 s`);
+  assert.ok(st.encodeMs >= 35, `encodeMs ${st.encodeMs}`);
+});
+
+test("swipe down locks the preset: nothing changes it by itself; swipe up unlocks it", () => {
+  const p = page({ fps: 30 });
+  p.say({ type: "settings", cycle: 3, changeOn: "clock", minFps: 0, delayMs: 0 });
+  p.run(10);
+  assert.ok(p.shown.length >= 3, `it changes by the clock: ${p.shown.length} presets in 10 s`);
+  assert.equal(p.touch("down"), false, "locking does not leave Milkdrop");
+  assert.equal(p.status().locked, true);
+  const was = p.shown.length;
+  p.run(30);
+  assert.equal(p.shown.length, was, "locked: no change in 30 s");
+  assert.equal(p.touch("next"), false);
+  assert.equal(p.shown.length, was + 1, "a swipe sideways still changes it by hand");
+  assert.equal(p.touch("up"), false);
+  assert.equal(p.status().locked, false);
+  p.run(10);
+  assert.ok(p.shown.length >= was + 3, "unlocked: it changes by the clock again");
+});
+
+test("a locked preset is kept on a beat too, and even when it is slower than the minimum fps", () => {
+  const p = page({ fps: 30, every: () => 3 });   // every preset is heavy: 20 fps
+  p.say({ type: "settings", cycle: 3, changeOn: "beat", minFps: 28, delayMs: 0 });
+  p.touch("down");
+  const was = p.shown.length;
+  p.run(30, music(p));
+  assert.equal(p.shown.length, was, "no change on a beat, and the slow preset is not skipped");
+  assert.deepEqual(p.status().slow, []);
+});
+
+test("swipe down again while locked keeps the preset in the favorites; swipe up only unlocks", () => {
+  const p = page({ fps: 30 });
+  p.say({ type: "pool", names: null, lists: {}, playing: "" });
+  p.say({ type: "preset", name: "c" });
+  const listed = () => p.sent.filter((m) => m.type === "do" && m.m.type === "list").map((m) => m.m);
+  p.touch("down"); // locks
+  assert.deepEqual(listed(), []);
+  p.touch("down"); // again: no list yet, so a new one
+  assert.deepEqual(listed(), [{ type: "list", op: "create", name: "Favorites", preset: "c" }]);
+  p.touch("down"); // already a favorite: nothing more
+  assert.equal(listed().length, 1);
+  p.say({ type: "pool", names: null, lists: { Favorites: ["c"], Rock: ["a"] }, playing: "Rock" });
+  p.say({ type: "preset", name: "d" });
+  p.touch("down");
+  assert.deepEqual(listed().at(-1), { type: "list", op: "add", name: "Rock", preset: "d" }, "the list being played");
+  p.touch("up");
+  assert.equal(p.status().locked, false);
+  p.touch("up");
+  assert.equal(listed().length, 2, "up never adds anything");
+});
+
+test("closing Milkdrop and opening it again stays on the same preset, however long it was closed", () => {
+  const p = page({ fps: 30 });
+  p.say({ type: "settings", cycle: 3, changeOn: "clock", minFps: 0, delayMs: 0 });
+  p.say({ type: "preset", name: "e" });
+  p.run(1);
+  p.say({ type: "run", on: false });
+  p.run(120); // closed for two minutes: the time doesn't count
+  const was = p.shown.length;
+  p.say({ type: "run", on: true });
+  p.run(1);
+  assert.equal(p.shown.length, was, "no change as it opens");
+  assert.equal(p.shown.at(-1).name, "e");
+  p.run(5);
+  assert.ok(p.shown.length > was, "and it goes on changing by the clock after that");
+});
+
+test("resume: back on the preset it was playing before a restart", () => {
+  const p = page({ fps: 30 });
+  p.say({ type: "resume", name: "f" });
+  assert.equal(p.shown.at(-1).name, "f");
+  p.say({ type: "resume", name: "no such preset" });
+  assert.equal(p.shown.at(-1).name, "f");
 });

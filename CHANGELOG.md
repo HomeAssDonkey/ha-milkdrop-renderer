@@ -4,6 +4,39 @@ Newest first.
 
 ## Unreleased
 
+## 0.7.1
+
+- **A black picture now fixes itself.** Now and then the drawing page (Chromium) came up after a restart, for example
+  after changing `width` and `height`, and drew only black: the app reported 30 frames a second and the screen stayed
+  black until the app was restarted by hand. Now, when someone is watching and no real picture has come for 10 seconds,
+  the app restarts Chromium by itself and logs `the picture has been black for 10 s, restarting Chromium`. It tries at
+  most 3 times in a row (then logs that it is leaving it alone), and starts counting again with the first real picture.
+  Nothing happens while nobody is watching.
+  After merging: update the app. Nothing to change in the settings.
+
+- **The frame rate now tells the truth.** `fps` (in `/status` and in Milkdrop's own buttons) used to count pictures
+  *drawn*, as a 2-second average, so it could read a steady 30 while pictures were being skipped because the last JPEG
+  was still being made. It now counts pictures actually sent. New in `/status`: `drawFps` (drawn, what `fps` used to
+  say), `dropped` (drawn but skipped in the last 2 seconds) and `encodeMs` (the average time to make one JPEG). If
+  `dropped` is more than 0 or `encodeMs` is near or above the time between pictures (33 ms at 30 fps), the picture
+  stutters: lower `jpeg_quality` or the size, or the `fps`.
+  After merging: update the app. Anything that reads `fps` from `/status` now sees the sent rate.
+
+- **Swipe down to lock a preset, again to keep it as a favorite, up to unlock.** On a board that plays Milkdrop itself:
+  - **Swipe down** locks the preset that is playing: nothing changes it by itself (not the time between switches, not
+    a beat, not the minimum frame rate, which would skip a slow one). A swipe sideways still moves to another preset by
+    hand, and the lock stays on.
+  - **Swipe down again while locked** keeps the preset in the favorites: in the list being played, or in a list called
+    "Favorites" (made the first time). A preset that is already a favorite is left as it is. **Swipe up** unlocks.
+  - **A ★ in front of the name** (the one that shows in the corner after a swipe and when the buttons are up) says the
+    preset is a favorite, and `Locked ·` says it is locked. `/status` shows `locked`.
+  - **Closing Milkdrop and opening it again now comes back to the same preset.** Before, the time it was closed counted
+    towards the next change, so it often opened on a new one. The preset is also kept over a restart of the app.
+  The lock is kept like the other settings. A board's player sends the swipes as `POST /touch` with the gesture `down`
+  or `up`; a settings page can send `{"type":"swipe","dir":"down"}` (or `up`), or set `locked` in `settings`.
+  After merging: update the app. For the swipes on a thin screen board, also update HA-ThinClient-Odroid-C2 (its
+  player sends them), and Brassworks Studio for the screen that draws Milkdrop itself.
+
 ## 0.7.0
 
 - **Milkdrop's buttons are drawn into the picture**, for a screen that plays the stream itself (a thin screen board).
