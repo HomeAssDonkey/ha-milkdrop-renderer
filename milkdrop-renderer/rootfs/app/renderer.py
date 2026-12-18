@@ -63,13 +63,18 @@ PORT = int(os.environ.get("MILKDROP_PORT", "8098"))
 BOUNDARY = "milkdropframe"
 STATE_FILE = Path(os.environ.get("STATE_FILE", "/data/state.json"))
 # what render.js starts with; changeOn: "beat", "downbeat" or "clock" (don't wait for the music)
-TUNING = {"cycle": 30, "minFps": 0, "delayMs": 200, "changeOn": "beat"}
+TUNING = {"cycle": 30, "minFps": 0, "delayMs": 200, "changeOn": "beat", "locked": False}   # locked: keep this preset
 LIMITS = {"cycle": (0, 3600), "minFps": (0, 60), "delayMs": (0, 10000)}
 CHANGE_ON = ("beat", "downbeat", "clock")
 MAX_LISTS, MAX_IN_LIST, LIST_NAME = 30, 2000, 40       # lists of favorite presets
 LIVE_SECONDS = 3                                       # audio this recently = "sending audio"
 PLAYER_RATE = 48000                                    # the built-in player always plays at this rate
 MAX_CHANNELS = 8
+# A picture that stays black while someone watches means the drawing page came up broken (seen after a restart
+# for a new size): Chromium is restarted. A black JPEG is a few KB at any size, a real picture tens of KB.
+BLACK_SECONDS = float(os.environ.get("BLACK_SECONDS", "10"))   # black (or no picture) this long: restart Chromium
+BLACK_BYTES_PER_PIXEL = 0.012                          # a frame smaller than this per pixel counts as black
+MAX_BLACK_RESTARTS = 3                                 # in a row, with no real picture in between
 GRACE = float(os.environ.get("FEED_GRACE", "30"))      # keep the plugin feed this long after the last viewer
 PCM, WAVE, BEAT = 1, 2, 3                              # kinds of binary message to the page
 WAVE_TAG, BEAT_TAG = 22, 17                            # the plugin's binary frames
@@ -111,6 +116,8 @@ def clean_settings(m):
             out[k] = min(max(v, low), high)
     if m.get("changeOn") in CHANGE_ON:
         out["changeOn"] = m["changeOn"]
+    if isinstance(m.get("locked"), bool):
+        out["locked"] = m["locked"]
     return out
 
 
@@ -380,6 +387,7 @@ class Channel:
         self.watch_event = asyncio.Event()
         self.frame = None           # latest JPEG
         self.frame_event = asyncio.Event()
+        self.lit = time.monotonic() # when a real (not black) picture last came, or when watching began
         self.status = {"type": "status", "presets": [], "preset": "", "fps": 0}
         self.mac = state["mac"] if isinstance(state.get("mac"), str) else ""
         # the built-in Squeezelite player: the single-channel setup only
@@ -401,6 +409,7 @@ class Channel:
         if self.playing not in r.favorites.lists:
             self.playing = ""
         self.slow = clean_names(state.get("slow"))          # found too slow on this machine (minFps)
+        self.preset = clean_names([state.get("preset")])[0] if clean_names([state.get("preset")]) else ""   # where it was
         if self.player and "delayMs" not in self.settings:
             self.settings["delayMs"] = 0           # the plugin's frames are already timed to the sound
 
@@ -433,7 +442,7 @@ class Channel:
 
     def state(self):
         return {"device": self.device, "settings": self.settings, "mac": self.mac, "playing": self.playing,
-                "slow": self.slow}
+                "slow": self.slow, "preset": self.preset}
 
     async def send_want(self):
         for ws, info in list(self.sources.items()):
@@ -491,6 +500,7 @@ class Channel:
     async def viewers_changed(self):
         on = bool(self.viewers)
         if on:
+            self.lit = time.monotonic()         # the black-picture clock starts with the first viewer
             self.watch_event.set()
             self.watch_event = asyncio.Event()
         else:
@@ -567,6 +577,7 @@ class Renderer:
         self.gl = ""
         self.gpu = bool(opts.get("gpu", True))
         self.chromium = None
+        self.black_restarts = 0     # Chromium restarts for a black picture since the last real one
         self.squeezelite_server = str(opts.get("squeezelite_server") or "").strip()
         ma = str(opts.get("music_assistant") or "").strip()
         token = str(opts.get("music_assistant_token") or "").strip()
@@ -629,6 +640,9 @@ class Renderer:
             await self.page.close()
         self.page = ws
         log("Render page connected")
+        now = time.monotonic()
+        for c in self.channels:
+            c.lit = now                         # a fresh page gets the whole time to show a picture
         o = self.opts
         await self.to_page({"type": "config", "width": o["width"], "height": o["height"], "fps": o["fps"],
                             "jpeg_quality": o["jpeg_quality"], "channels": len(self.channels)})
@@ -636,6 +650,8 @@ class Renderer:
             await c.to_page({"type": "settings", **c.tuning()})
             await c.to_page({"type": "slow", "names": c.slow})
             await c.send_pool()
+            if c.preset:
+                await c.to_page({"type": "resume", "name": c.preset})     # back on the preset it was playing
             await c.to_page({"type": "run", "on": bool(c.viewers)})
         try:
             async for msg in ws:
@@ -643,6 +659,9 @@ class Renderer:
                     if len(msg.data) > 1 and msg.data[0] < len(self.channels):
                         c = self.channels[msg.data[0]]
                         c.frame = msg.data[1:]
+                        if not self.is_black(c.frame):
+                            c.lit = time.monotonic()
+                            self.black_restarts = 0
                         c.frame_event.set()
                         c.frame_event = asyncio.Event()
                 elif msg.type == WSMsgType.TEXT:
@@ -654,6 +673,9 @@ class Renderer:
                         i = m.pop("ch", 0)
                         if isinstance(i, int) and 0 <= i < len(self.channels):
                             self.channels[i].status = m
+                            if m.get("preset") and m["preset"] != self.channels[i].preset:
+                                self.channels[i].preset = m["preset"]     # kept, so a restart comes back to it
+                                self.save_state()
                             if "slow" in m:
                                 self.channels[i].heard_slow(m["slow"])
                             await self.channels[i].to_sources(m)
@@ -680,6 +702,31 @@ class Renderer:
             log("Render page disconnected")
         return ws
 
+    def is_black(self, jpeg):
+        return len(jpeg) < BLACK_BYTES_PER_PIXEL * int(self.opts["width"]) * int(self.opts["height"])
+
+    async def black_watch(self):
+        """Restart Chromium when someone watches and no real picture has come for BLACK_SECONDS: the drawing
+        page sometimes comes up drawing black (or nothing) and never recovers by itself."""
+        while True:
+            await asyncio.sleep(1)
+            now = time.monotonic()
+            stuck = [c for c in self.channels if c.viewers and now - c.lit > BLACK_SECONDS]
+            if not stuck:
+                continue
+            if self.black_restarts >= MAX_BLACK_RESTARTS:
+                if self.black_restarts == MAX_BLACK_RESTARTS:
+                    log(f"Still no picture after {MAX_BLACK_RESTARTS} Chromium restarts: leaving it alone")
+                    self.black_restarts += 1
+                continue
+            self.black_restarts += 1
+            log(f"{stuck[0].label()}: the picture has been black for {BLACK_SECONDS:g} s, restarting Chromium "
+                f"({self.black_restarts} of {MAX_BLACK_RESTARTS})")
+            for c in self.channels:
+                c.lit = now + 20                # time for Chromium to start; the page connecting resets it
+            if self.chromium and self.chromium.returncode is None:
+                self.chromium.kill()
+
     async def touch(self, request):
         """A touch on a screen that shows the picture itself (a thin screen board):
         POST /touch?channel=… {"gesture": "tap" | "hold" | "next" | "prev", "x": 0…1, "y": 0…1}.
@@ -694,12 +741,14 @@ class Renderer:
             x, y = (min(max(float(m.get(k, 0.5)), 0.0), 1.0) for k in ("x", "y"))
         except (ValueError, KeyError, TypeError):
             raise web.HTTPBadRequest(text="expected {gesture, x, y}") from None
-        if g not in ("tap", "hold", "next", "prev") or x != x or y != y:
+        if g not in ("tap", "hold", "next", "prev", "down", "up") or x != x or y != y:
             raise web.HTTPBadRequest(text="unknown gesture")
         close = g == "tap"
         if self.page is None or self.page.closed:
             if g in ("next", "prev"):
                 await c.command({"type": g})
+            elif g in ("down", "up"):        # no page to draw it: only the lock
+                await c.command({"type": "settings", "locked": g == "down"})
             return web.json_response({"close": close, "buttons": False})
         self.touch_id += 1
         tid = self.touch_id
@@ -880,7 +929,7 @@ class Renderer:
             await asyncio.sleep(5)
 
     async def start(self, app):
-        tasks = [self.run_chromium(), self.ticker()]
+        tasks = [self.run_chromium(), self.ticker(), self.black_watch()]
         for c in self.channels:
             tasks.append(c.run_player())
             if c.feed:

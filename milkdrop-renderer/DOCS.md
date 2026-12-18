@@ -61,6 +61,20 @@ when it is heard. When nobody has watched for 30 seconds it lets go. Music a pro
 If the GPU gives no WebGL 2, the app switches to software by itself. Software only manages a few frames a
 second at 640×400, so lower the size if that happens. The log names what it draws with (`Drawing with: …`).
 
+If the drawing page comes up black (no real picture for 10 seconds while a screen is watching), the app restarts
+Chromium by itself, up to 3 times in a row. The log says `the picture has been black for 10 s, restarting Chromium`.
+
+A board that plays the picture itself passes its touches on (`POST /touch`): tap, hold, swipe left or right (`next`,
+`prev`), swipe down (`down`: lock the preset that is playing; again while locked, keep it in the favorites, in the list
+being played or one called "Favorites") and swipe up (`up`: unlock). A ★ before the name says it is a favorite, and
+`Locked ·` that it is locked. The lock is the `locked` setting on `/control` and shows in `/status`. Closing Milkdrop and
+opening it again, or restarting the app, comes back to the same preset.
+
+`/status` shows how the picture is really doing: `fps` is pictures sent a second, `drawFps` pictures drawn,
+`dropped` drawn ones skipped in the last 2 seconds (the last JPEG was still being made) and `encodeMs` the average
+time for one JPEG. Skipped pictures show as stutter; if `encodeMs` is near the time between pictures (33 ms at
+30 fps), lower `jpeg_quality`, the size or `fps`.
+
 ## Channels
 
 Each channel is its own Milkdrop with its own picture, tuning and settings pages, so two speakers playing different

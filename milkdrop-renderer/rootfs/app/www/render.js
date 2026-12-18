@@ -24,9 +24,12 @@ class Chan {
       viz: null, names: presetNames.slice().sort(() => Math.random() - 0.5), idx: -1,
       run: false, cycle: 30, minFps: 0, delayMs: 200, loaded: 0, judgeFrom: Infinity, judgeFrames: 0,
       slow: new Set(), busy: false, frames: 0, fpsT: 0, shownFps: 0, last: 0,
+      // what really reaches the viewers: pictures sent, drawn ones that were skipped, and the time a JPEG takes
+      sent: 0, dropped: 0, encMs: 0, shownDrawn: 0, shownDropped: 0, shownEnc: 0,
       ring: new Int16Array(1 << 17), written: 0, rate: 48000, lastPush: 0, timeBytes: new Uint8Array(1024),
       wave: new Uint8Array(1024), lastWave: 0, lastBeat: 0,
       changeOn: "beat", only: null, bass: 0, lastHeard: 0,
+      locked: false,      // the preset stays until it is unlocked: no change by the clock, a beat or the minimum fps
     });
     this.menu = new Menu(this);
     this.viz = bc.createVisualizer(new AudioContext(), this.canvas, {
@@ -56,7 +59,7 @@ class Chan {
   }
   // a preset change that is due waits for the beat, or for the downbeat
   onBeat(now, down) {
-    if (this.changeOn === "clock" || !(this.cycle > 0) || now - this.loaded <= this.cycle * 1000) return;
+    if (this.locked || this.changeOn === "clock" || !(this.cycle > 0) || now - this.loaded <= this.cycle * 1000) return;
     if (this.changeOn === "beat") this.next();
     else if (down) this.next(0.3); // quick, so the change is seen on the downbeat
   }
@@ -111,8 +114,12 @@ class Chan {
   }
   status() {
     send({ type: "status", ch: this.i, gl, preset: this.names[this.idx] || "",
-      fps: Math.round(this.shownFps * 10) / 10, maxFps: Math.round(reach()), presets: presetNames,
-      slow: [...this.slow], beats: this.beats() });
+      // fps: pictures actually sent a second; drawFps: pictures drawn (the same unless the encoder can't keep up);
+      // dropped: drawn pictures skipped in the last 2 s; encodeMs: the average time to make one JPEG
+      fps: Math.round(this.shownFps * 10) / 10, drawFps: Math.round(this.shownDrawn * 10) / 10,
+      dropped: this.shownDropped, encodeMs: Math.round(this.shownEnc * 10) / 10,
+      maxFps: Math.round(reach()), presets: presetNames,
+      slow: [...this.slow], beats: this.beats(), locked: this.locked });
   }
   // where the beats come from right now: "music" (Music Assistant), "heard" or ""
   beats() {
@@ -134,6 +141,7 @@ class Chan {
     // if the last one is still being encoded or sent.
     if (!this.busy && ws?.readyState === 1 && ws.bufferedAmount < 2e6 * chans.length) {
       this.busy = true;
+      const began = performance.now();
       // the buttons, if they show, drawn over the picture now, while it is still there
       const shot = this.menu.active(t) ? this.menu.paint(this.canvas, t) : this.canvas;
       shot.toBlob(async (b) => {
@@ -142,17 +150,24 @@ class Chan {
           const out = new Uint8Array(jpeg.length + 1);
           out[0] = this.i; out.set(jpeg, 1);
           ws.send(out);
+          this.sent++; this.encMs += performance.now() - began;
         }
         this.busy = false;
       }, "image/jpeg", cfg.quality);
+    } else {
+      this.dropped++;           // drawn, but the last picture is still being made or sent
     }
     this.frames++;
     if (t - this.fpsT >= 2000) {
-      this.shownFps = (this.frames * 1000) / (t - this.fpsT);
-      this.frames = 0; this.fpsT = t;
+      const secs = (t - this.fpsT) / 1000;
+      this.shownDrawn = this.frames / secs;
+      this.shownFps = this.sent / secs;
+      this.shownDropped = this.dropped;
+      this.shownEnc = this.sent ? this.encMs / this.sent : 0;
+      this.frames = this.sent = this.dropped = this.encMs = 0; this.fpsT = t;
       this.status();
     }
-    if (t > this.judgeFrom) {
+    if (t > this.judgeFrom && !this.locked) {   // a locked preset is kept, however slow
       this.judgeFrames++;
       const secs = (t - this.judgeFrom) / 1000;
       if (secs >= this.fits(3, 0.5)) {
@@ -163,12 +178,14 @@ class Chan {
     }
     // by the clock if that is the setting, if there are no beats, or if the right one doesn't come
     const over = t - this.loaded - this.cycle * 1000;
-    if (this.cycle > 0 && over > 0 && (this.changeOn === "clock" || !this.beats() || over > 8000)) this.next();
+    if (!this.locked && this.cycle > 0 && over > 0 && (this.changeOn === "clock" || !this.beats() || over > 8000)) this.next();
   }
 
   handle(m) {
     switch (m.type) {
-      case "run": this.run = !!m.on; this.fpsT = performance.now(); this.frames = 0; break;
+      case "run":
+        if (m.on && !this.run) this.loaded = performance.now();   // the time it was closed doesn't count towards a change
+        this.run = !!m.on; this.fpsT = performance.now(); this.frames = this.sent = this.dropped = this.encMs = 0; break;
       case "settings":
         if (m.cycle != null) this.cycle = Number(m.cycle);
         if (m.minFps != null && Number(m.minFps) !== this.minFps) {
@@ -176,9 +193,12 @@ class Chan {
           this.minFps = Number(m.minFps);
         }
         if (m.changeOn) this.changeOn = m.changeOn;
+        if (typeof m.locked === "boolean" && m.locked !== this.locked) { this.locked = m.locked; this.status(); }
         this.tuned = true;
         if (m.delayMs != null) this.delayMs = Number(m.delayMs);
         break;
+      case "resume": if (presets[m.name]) this.choose(m.name, 0); break;   // the preset it was on before a restart
+      case "swipe": this.menu.touch(m.dir === "down" ? "down" : "up", 0.5, 0.5, performance.now()); break;   // from a settings page
       case "next": this.next(0, 1); break;
       case "prev": this.next(0, -1); break;
       case "preset": this.slow.delete(m.name); this.choose(m.name); break;
@@ -245,6 +265,22 @@ class Menu {
       if (this.shown) this.until = now + HIDE_MS;
       return false;
     }
+    if (g === "down" || g === "up") {
+      // swipe down: lock the preset that is playing; again while locked: keep it in the favorites. Swipe up: unlock.
+      const c = this.ch, name = c.names[c.idx] || "";
+      if (g === "up") c.locked = false;
+      else if (!c.locked) c.locked = true;
+      else if (name && !this.liked(name)) {
+        const list = this.playing && this.lists[this.playing] ? this.playing : "Favorites";
+        this.list(this.lists[list] ? { op: "add", name: list, preset: name } : { op: "create", name: list, preset: name });
+        this.lists = { ...this.lists, [list]: [...(this.lists[list] || []), name] };   // shown at once; the app confirms
+      }
+      c.status();
+      this.settings({ locked: c.locked });
+      this.flash = now + FLASH_MS;
+      if (this.shown) this.until = now + HIDE_MS;
+      return false;
+    }
     if (g === "hold") {
       if (this.shown) this.hide();
       else { this.shown = true; this.until = now + HIDE_MS; }
@@ -259,6 +295,7 @@ class Menu {
     else this.hide();
     return false;
   }
+  liked(name) { return Object.values(this.lists).some((l) => l.includes(name)); }
   do(m) { send({ type: "do", ch: this.ch.i, m }); }
   list(m) { this.do({ type: "list", ...m }); }
   settings(change) {
@@ -319,14 +356,14 @@ class Menu {
 
     const now_ = c.names[c.idx] || "";
     font(u * 1.15);
-    text(pretty(now_) || "No preset yet", m, m + u * 0.7, "left", w - m * 2 - (this.shown ? u * 6 : 0));
+    text((this.liked(now_) ? "★ " : "") + (c.locked ? "Locked · " : "") + (pretty(now_) || "No preset yet"), m, m + u * 0.7, "left", w - m * 2 - (this.shown ? u * 6 : 0));
     if (!this.shown) return;
     font(u * 0.75, 500);
     text(`${Math.round(c.shownFps)} fps${this.playing ? ` · playing ${this.playing}` : ""} · swipe for another`, m, m + u * 1.9, "left", w * 0.6);
 
     row(w - m, m, [["Hide", () => this.hide()]], true);
     const bottom = h - m - H;
-    const liked = Object.values(this.lists).some((l) => l.includes(now_));
+    const liked = this.liked(now_);
     row(m, bottom, [["◀", () => c.next(0, -1)], ["▶", () => c.next(0, 1)], [`${liked ? "★" : "☆"} Favorite`, () => this.open("favorite"), { on: this.panel === "favorite" }]]);
     row(w - m, bottom, [["Presets", () => this.open("presets"), { on: this.panel === "presets" }], ["Settings", () => this.open("settings"), { on: this.panel === "settings" }]], true);
 
