@@ -6,6 +6,12 @@ Newest first.
 
 ## 0.7.2
 
+- **The old built-in Squeezelite player is gone.** Music Assistant's own MilkDrop plugin (`player`, or a channel's
+  `player`) does its job for every kind of speaker, without grouping or a second stream. The options
+  `squeezelite_server` and `player_name` are removed (Home Assistant drops them from your options by itself), and the
+  image is smaller without Squeezelite. **After updating:** if you still had `squeezelite_server` set, set `player` to
+  the Music Assistant player you want to visualize instead, and remove the old **Visualizer** player from Music
+  Assistant (Settings → Players).
 - **The song title can be drawn in the inverse colours of the visualizer.** The app now draws the song title itself
   instead of leaving it to butterchurn, with a new setting `titleStyle`: `white` (white with a dark edge, the default),
   `invert` (each letter shows the inverse of the picture under it, so it always stands out) or `invert-outline` (the

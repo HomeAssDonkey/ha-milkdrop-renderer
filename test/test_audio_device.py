@@ -1,5 +1,7 @@
 """Which device the audio is heard from, and the /control socket, against the real renderer.py
-(no Chromium needed: CHROMIUM_BIN points at /bin/false). Run: python3 test/test_audio_device.py"""
+(no Chromium needed: CHROMIUM_BIN points at /bin/false). Run: python3 test/test_audio_device.py
+Also run it as FALSY_WS=1 python3 test/test_audio_device.py: a WebSocket object then counts as "false",
+as it does in older aiohttp (the Home Assistant image's), which must change nothing."""
 import asyncio, atexit, json, os, subprocess, sys, tempfile, time
 import aiohttp
 
@@ -7,6 +9,8 @@ APP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "milkdrop-r
 tmp = tempfile.mkdtemp()
 env = {**os.environ, "MILKDROP_PORT": "18098", "MILKDROP_HOST": "127.0.0.1", "STATE_FILE": f"{tmp}/state.json",
        "OPTIONS_FILE": f"{tmp}/opts.json", "CHROMIUM_BIN": "/bin/false"}
+if os.environ.get("FALSY_WS"):
+    env["PYTHONPATH"] = os.path.join(os.path.dirname(os.path.abspath(__file__)), "falsy_ws")
 open(f"{tmp}/opts.json", "w").write(json.dumps({"audio_device": "player-1"}))
 
 def start():
@@ -82,7 +86,7 @@ async def main():
         print("after restart:", st["device"] or "any device", st["settings"])
     p.kill(); p.wait()
     # a state file from 0.3.x (no channels) is still read
-    json.dump({"device": "player-2", "settings": {"cycle": 50}, "mac": "02:11:22:33:44:55"}, open(f"{tmp}/state.json", "w"))
+    json.dump({"device": "player-2", "settings": {"cycle": 50}}, open(f"{tmp}/state.json", "w"))
     p = start(); await asyncio.sleep(1.5)
     async with aiohttp.ClientSession() as s:
         ctl = await s.ws_connect(f"{base}/control")

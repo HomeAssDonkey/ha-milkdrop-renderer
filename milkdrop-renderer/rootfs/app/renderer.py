@@ -20,14 +20,13 @@ id). While the channel is watched, the app subscribes to that player's waveform
 from Music Assistant's own MilkDrop Visualizer plugin
 (ws://<ma>:8095/milkdrop_visualizer?player=<id>). The plugin reads the audio
 Music Assistant is already decoding for the player, so it works for any player
-(Squeezelite, Echo, Cast, Sendspin, …) without grouping, extra players or a
+(Echo, Cast, Sendspin, AirPlay, …) without grouping, extra players or a
 second stream. Each frame carries the time (on Music Assistant's clock) it is
 heard at; the app syncs to that clock and hands Chromium each frame when it is
 due, plus the delay setting. Beats from the plugin make preset changes land on a
 beat.
 
-Other sources, as before: devices that send their own audio to /audio, and the
-built-in Squeezelite player (`squeezelite_server`, the single-channel setup only).
+Other sources, as before: devices that send their own audio to /audio.
 A channel listens to one of them, chosen by name, address or id (`audio_device`,
 or from a settings page, which is remembered in /data/state.json and wins over the
 option; empty = any device). A channel with a `player` hears it unless a device is
@@ -45,13 +44,11 @@ import asyncio
 import collections
 import json
 import os
-import random
 import re
 import shutil
 import struct
 import sys
 import time
-from array import array
 from pathlib import Path
 
 import aiohttp
@@ -71,7 +68,6 @@ CHANGE_ON = ("beat", "downbeat", "clock")
 TITLE_STYLES = ("white", "invert", "invert-outline")
 MAX_LISTS, MAX_IN_LIST, LIST_NAME = 30, 2000, 40       # lists of favorite presets
 LIVE_SECONDS = 3                                       # audio this recently = "sending audio"
-PLAYER_RATE = 48000                                    # the built-in player always plays at this rate
 MAX_CHANNELS = 8
 # A picture that stays black while someone watches means the drawing page came up broken (seen after a restart
 # for a new size): Chromium is restarted. A black JPEG is a few KB at any size, a real picture tens of KB.
@@ -90,7 +86,7 @@ def log(msg):
 def options():
     """App options from Home Assistant (/data/options.json), or defaults."""
     opts = {"width": 640, "height": 400, "fps": 30, "jpeg_quality": 80, "gpu": True, "audio_device": "",
-            "squeezelite_server": "", "player_name": "Visualizer", "music_assistant": "",
+            "music_assistant": "",
             "music_assistant_token": "", "channels": []}
     try:
         opts.update(json.loads(Path(os.environ.get("OPTIONS_FILE", "/data/options.json")).read_text()))
@@ -394,12 +390,6 @@ class Channel:
         self.frame_event = asyncio.Event()
         self.lit = time.monotonic() # when a real (not black) picture last came, or when watching began
         self.status = {"type": "status", "presets": [], "preset": "", "fps": 0}
-        self.mac = state["mac"] if isinstance(state.get("mac"), str) else ""
-        # the built-in Squeezelite player: the single-channel setup only
-        server = r.squeezelite_server if self.id == "main" else ""
-        pname = (str(r.opts.get("player_name") or "").strip() or "Visualizer")[:60]
-        self.builtin = {"id": "builtin", "name": pname, "ip": "built-in player", "last": 0.0, "server": server} if server else None
-        self.player_proc = None
         # Music Assistant's waveform of `player`: one more source to listen to
         self.plugin_info = {"id": "music-assistant", "name": self.player, "ip": "Music Assistant", "last": 0.0} if self.player else None
         self.feed = PluginFeed(self) if self.player else None
@@ -436,7 +426,7 @@ class Channel:
 
     def source_list(self):
         now = time.monotonic()
-        infos = list(self.sources.values()) + [i for i in (self.plugin_info, self.builtin) if i]
+        infos = list(self.sources.values()) + ([self.plugin_info] if self.plugin_info else [])
         return [{"id": i["id"], "name": i["name"], "ip": i["ip"], "live": now - i["last"] < LIVE_SECONDS}
                 for i in infos]
 
@@ -446,7 +436,7 @@ class Channel:
                 "player": None if not self.feed else {"name": self.player, "state": self.feed.state}}
 
     def state(self):
-        return {"device": self.device, "settings": self.settings, "mac": self.mac, "playing": self.playing,
+        return {"device": self.device, "settings": self.settings, "playing": self.playing,
                 "slow": self.slow, "preset": self.preset}
 
     async def send_want(self):
@@ -514,66 +504,6 @@ class Channel:
         await self.to_page({"type": "run", "on": on})
         await self.send_want()
 
-    # ── the built-in player (single channel) ─────────────────────────────────
-    def player_mac(self):
-        if not self.mac:
-            self.mac = "02:" + ":".join(f"{random.randrange(256):02x}" for _ in range(5))
-            self.r.save_state()
-        return self.mac
-
-    async def feed_pcm(self, stereo):
-        """Stereo 16-bit samples from the player → the page as u32 rate + mono int16."""
-        a = array("h")
-        a.frombytes(stereo)
-        if sys.byteorder == "big":
-            a.byteswap()
-        mono = array("h", [(left + right) >> 1 for left, right in zip(a[0::2], a[1::2])])
-        loud = bool(mono) and max(max(mono), -min(mono)) > 8      # real sound, not silence
-        if loud:
-            self.builtin["last"] = time.monotonic()
-        # with "any device" the player's silence must not break up another device's audio
-        if self.viewers and self.wanted(self.builtin) and (loud or self.device.strip()):
-            await self.to_page_bytes(PCM, struct.pack("<I", PLAYER_RATE) + mono.tobytes())
-
-    async def run_player(self):
-        if not self.builtin:
-            return
-        exe = os.environ.get("SQUEEZELITE_BIN") or shutil.which("squeezelite")
-        if not exe:
-            log("squeezelite_server is set but Squeezelite isn't installed")
-            return
-        while True:
-            args = [exe, "-n", self.builtin["name"], "-s", self.builtin["server"], "-m", self.player_mac(),
-                    "-o", "-", "-a", "16", "-r", f"{PLAYER_RATE}-{PLAYER_RATE}"]
-            log(f"Built-in player \"{self.builtin['name']}\" connecting to {self.builtin['server']}")
-            self.player_proc = await asyncio.create_subprocess_exec(
-                *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-            logs = asyncio.create_task(self.player_log(self.player_proc.stderr))
-            try:
-                pending = b""
-                while True:
-                    chunk = await self.player_proc.stdout.read(8192)
-                    if not chunk:
-                        break
-                    pending += chunk
-                    whole = len(pending) - len(pending) % 4         # whole stereo frames only
-                    if whole:
-                        await self.feed_pcm(pending[:whole])
-                        pending = pending[whole:]
-            finally:
-                logs.cancel()
-            rc = await self.player_proc.wait()
-            log(f"Built-in player exited ({rc}), restarting in 5 s")
-            await asyncio.sleep(5)
-
-    async def player_log(self, stream):
-        n = 0
-        async for line in stream:
-            text = line.decode(errors="replace").strip()
-            if text and n < 200:                                    # Squeezelite is chatty when it misbehaves
-                n += 1
-                log(f"squeezelite: {text}")
-
 
 class Renderer:
     def __init__(self, opts):
@@ -583,7 +513,6 @@ class Renderer:
         self.gpu = bool(opts.get("gpu", True))
         self.chromium = None
         self.black_restarts = 0     # Chromium restarts for a black picture since the last real one
-        self.squeezelite_server = str(opts.get("squeezelite_server") or "").strip()
         ma = str(opts.get("music_assistant") or "").strip()
         token = str(opts.get("music_assistant_token") or "").strip()
         self.ma = MusicAssistant(ma, token) if ma and token else None
@@ -593,7 +522,7 @@ class Renderer:
         chstate = state.get("channels") if isinstance(state.get("channels"), dict) else {}
         specs = channel_specs(opts)
         if not chstate and specs[0]["id"] == "main":        # the state file of 0.3.x: one channel
-            chstate = {"main": {k: state[k] for k in ("device", "settings", "mac") if k in state}}
+            chstate = {"main": {k: state[k] for k in ("device", "settings") if k in state}}
         self.channels = [Channel(self, i, s, chstate.get(s["id"]) if isinstance(chstate.get(s["id"]), dict) else {})
                          for i, s in enumerate(specs)]
         self.by_id = {c.id: c for c in self.channels}
@@ -936,7 +865,6 @@ class Renderer:
     async def start(self, app):
         tasks = [self.run_chromium(), self.ticker(), self.black_watch()]
         for c in self.channels:
-            tasks.append(c.run_player())
             if c.feed:
                 tasks.append(c.feed.run())
         app["tasks"] = [asyncio.create_task(t) for t in tasks]
@@ -944,9 +872,6 @@ class Renderer:
     async def stop(self, app):
         for t in app["tasks"]:
             t.cancel()
-        for c in self.channels:
-            if c.player_proc and c.player_proc.returncode is None:
-                c.player_proc.kill()
         if self.chromium and self.chromium.returncode is None:
             self.chromium.kill()
 
