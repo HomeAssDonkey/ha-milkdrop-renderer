@@ -79,7 +79,8 @@ async def main():
             # a page that knows only some settings doesn't reset the others; nonsense is dropped
             await ctl.send_str(json.dumps({"type": "settings", "changeOn": "downbeat", "minFps": 18}))
             await ctl.send_str(json.dumps({"type": "settings", "cycle": 45, "changeOn": "never", "delayMs": "x"}))
-            want = {"cycle": 45, "minFps": 18, "delayMs": 200, "changeOn": "downbeat", "locked": False}
+            want = {"cycle": 45, "minFps": 18, "delayMs": 200, "changeOn": "downbeat", "locked": False,
+                    "titleStyle": "white"}
             assert last(await drain(ctl), "control")["settings"] == want
             got = last(await drain(page), "settings", 0)
             assert {k: got[k] for k in want} == want, got

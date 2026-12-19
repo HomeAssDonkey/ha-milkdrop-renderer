@@ -30,6 +30,7 @@ class Chan {
       wave: new Uint8Array(1024), lastWave: 0, lastBeat: 0,
       changeOn: "beat", only: null, bass: 0, lastHeard: 0,
       locked: false,      // the preset stays until it is unlocked: no change by the clock, a beat or the minimum fps
+      titleStyle: "white", title: "", titleAt: -Infinity,   // the song title, drawn over the picture for TITLE_MS
     });
     this.menu = new Menu(this);
     this.viz = bc.createVisualizer(new AudioContext(), this.canvas, {
@@ -143,7 +144,9 @@ class Chan {
       this.busy = true;
       const began = performance.now();
       // the buttons, if they show, drawn over the picture now, while it is still there
-      const shot = this.menu.active(t) ? this.menu.paint(this.canvas, t) : this.canvas;
+      // and the song title, while it shows
+      const menu = this.menu.active(t), title = this.titleShows(t);
+      const shot = menu || title ? this.menu.paint(this.canvas, t, menu, title) : this.canvas;
       shot.toBlob(async (b) => {
         if (b && ws?.readyState === 1) {
           const jpeg = new Uint8Array(await b.arrayBuffer());
@@ -181,6 +184,8 @@ class Chan {
     if (!this.locked && this.cycle > 0 && over > 0 && (this.changeOn === "clock" || !this.beats() || over > 8000)) this.next();
   }
 
+  titleShows(t) { return !!this.title && t - this.titleAt < TITLE_MS; }
+
   handle(m) {
     switch (m.type) {
       case "run":
@@ -196,6 +201,7 @@ class Chan {
         if (typeof m.locked === "boolean" && m.locked !== this.locked) { this.locked = m.locked; this.status(); }
         this.tuned = true;
         if (m.delayMs != null) this.delayMs = Number(m.delayMs);
+        if (TITLE_STYLES.some(([k]) => k === m.titleStyle)) this.titleStyle = m.titleStyle;
         break;
       case "resume": if (presets[m.name]) this.choose(m.name, 0); break;   // the preset it was on before a restart
       case "swipe": this.menu.touch(m.dir === "down" ? "down" : "up", 0.5, 0.5, performance.now()); break;   // from a settings page
@@ -214,7 +220,8 @@ class Chan {
       }
       case "slow": for (const n of m.names || []) if (presets[n]) this.slow.add(n); this.status(); break;
       case "forget_slow": this.slow.clear(); this.status(); break;
-      case "title": try { if (m.title) this.viz.launchSongTitleAnim(m.title); } catch { /* optional */ } break;
+      // drawn by us (drawTitle), not by butterchurn, so it can be white or the inverse of the picture under it
+      case "title": if (m.title) { this.title = String(m.title).slice(0, 200); this.titleAt = performance.now(); } break;
       case "status": this.status(); break;
     }
   }
@@ -230,6 +237,10 @@ class Chan {
 const HIDE_MS = 20000, FLASH_MS = 3000;
 const pretty = (n) => String(n || "").replace(/\.milk$/i, "");
 const CHANGE_ON = [["clock", "Right away"], ["beat", "On a beat"], ["downbeat", "On the downbeat"]];
+// The song title: white with a dark edge, the inverse of the picture under it, or that with a dark edge as well
+// (the inverse alone disappears where the picture is mid-grey). Same names in renderer.py.
+const TITLE_STYLES = [["white", "White"], ["invert", "Inverted"], ["invert-outline", "Inverted + edge"]];
+const TITLE_MS = 6000, TITLE_FADE_IN = 400, TITLE_FADE_OUT = 1200;
 function newListName(lists) {
   if (!lists.Favorites) return "Favorites";
   let n = 2;
@@ -300,12 +311,12 @@ class Menu {
   list(m) { this.do({ type: "list", ...m }); }
   settings(change) {
     const c = this.ch;
-    this.do({ type: "settings", cycle: c.cycle, minFps: c.minFps, delayMs: c.delayMs, changeOn: c.changeOn, ...change });
+    this.do({ type: "settings", cycle: c.cycle, minFps: c.minFps, delayMs: c.delayMs, changeOn: c.changeOn, titleStyle: c.titleStyle, ...change });
   }
   open(p) { this.panel = this.panel === p ? "" : p; this.top = 0; this.sure = false; if (p === "presets") this.view = this.playing; }
 
-  // the picture with the buttons over it, on a 2D canvas of its own
-  paint(gl, now) {
+  // the picture with the song title and/or the buttons over it, on a 2D canvas of its own
+  paint(gl, now, menu = true, title = false) {
     const w = cfg.w, h = cfg.h;
     if (!this.out || this.out.width !== w || this.out.height !== h) {
       this.out = document.createElement("canvas");
@@ -313,7 +324,8 @@ class Menu {
     }
     const g = this.out.getContext("2d");
     g.drawImage(gl, 0, 0, w, h);
-    this.draw(g, w, h, now);
+    if (title) drawTitle(g, w, h, now, this.ch);
+    if (menu) this.draw(g, w, h, now);
     return this.out;
   }
 
@@ -404,17 +416,17 @@ class Menu {
         } else text(value, x0 + inner, y + H / 2, "right");
         y += H + gap;
       };
-      const rate = `Frame rate now: ${Math.round(c.shownFps)} of ${Math.round(reach())} fps`;
-      if (c.slow.size) { // a button to try the skipped ones again, beside the rate
-        const label = `Try ${c.slow.size} skipped again`;
-        font(u); const bw = Math.min(size(label), inner / 2);
-        text(rate, x0, y + H / 2, "left", inner - bw - gap);
-        button(x0 + inner - bw, y, label, () => this.do({ type: "forget_slow" }), { width: bw });
-        y += H + gap;
-      } else line(rate, "");
-      line("Skip presets slower than", c.minFps ? `${c.minFps} fps` : "off", (way) => this.settings({ minFps: stepFps(c.minFps, way, reach()) }));
+      line(`Skip slower than (now ${Math.round(c.shownFps)} of ${Math.round(reach())})`, c.minFps ? `${c.minFps} fps` : "off", (way) => this.settings({ minFps: stepFps(c.minFps, way, reach()) }));
       line("Least time between switches", seconds(c.cycle), (way) => this.settings({ cycle: stepSeconds(c.cycle, way) }));
-      font(u); text("Then switch", x0, y + H / 2); y += H + gap;
+      const ts = Math.max(0, TITLE_STYLES.findIndex(([k]) => k === c.titleStyle));
+      line("Song title", TITLE_STYLES[ts][1], (way) => this.settings({ titleStyle: TITLE_STYLES[(ts + way + TITLE_STYLES.length) % TITLE_STYLES.length][0] }));
+      font(u); text("Then switch", x0, y + H / 2, "left", inner / 2);
+      if (c.slow.size) { // a button to try the skipped ones again, beside it
+        const label = `Try ${c.slow.size} skipped again`;
+        const bw = Math.min(size(label), inner / 2);
+        button(x0 + inner - bw, y, label, () => this.do({ type: "forget_slow" }), { width: bw });
+      }
+      y += H + gap;
       const bw = (inner - gap * 2) / 3;
       CHANGE_ON.forEach(([k, l], i) => { font(u * 0.85); button(x0 + i * (bw + gap), y, l, () => this.settings({ changeOn: k }), { on: c.changeOn === k, width: bw }); });
       return;
@@ -461,6 +473,42 @@ class Menu {
     }
   }
 }
+// The song title, centred, fading in and out and growing a little: up to two lines, smaller if it has to be.
+function drawTitle(g, w, h, now, c) {
+  const age = now - c.titleAt;
+  const alpha = Math.max(0, Math.min(1, age / TITLE_FADE_IN, (TITLE_MS - age) / TITLE_FADE_OUT));
+  if (!(alpha > 0)) return;
+  const max = w * 0.9;
+  let size = h / 8, lines = [];
+  for (; size >= h / 24; size *= 0.9) {
+    g.font = `700 ${Math.round(size)}px "DejaVu Sans", sans-serif`;
+    lines = [];
+    let cur = "";
+    for (const word of c.title.split(/\s+/).filter(Boolean)) {
+      const next = cur ? `${cur} ${word}` : word;
+      if (!cur || g.measureText(next).width <= max) cur = next;
+      else { lines.push(cur); cur = word; }
+    }
+    if (cur) lines.push(cur);
+    if (lines.length <= 2 && lines.every((l) => g.measureText(l).width <= max)) break;
+  }
+  lines = lines.slice(0, 2);
+  const grow = 0.94 + 0.08 * Math.min(1, age / TITLE_MS), lh = size * 1.15;
+  g.save();
+  g.translate(w / 2, h / 2);
+  g.scale(grow, grow);
+  g.textAlign = "center"; g.textBaseline = "middle"; g.lineJoin = "round";
+  g.lineWidth = Math.max(2, size / 9);
+  g.globalAlpha = alpha;
+  const each = (f) => lines.forEach((l, i) => f(l, (i - (lines.length - 1) / 2) * lh));
+  if (c.titleStyle !== "invert") { g.strokeStyle = "rgba(0,0,0,.8)"; each((l, y) => g.strokeText(l, 0, y)); }
+  // white "difference" over a colour is 255 minus that colour: the exact inverse of the picture under the letters
+  if (c.titleStyle !== "white") g.globalCompositeOperation = "difference";
+  g.fillStyle = "#fff";
+  each((l, y) => g.fillText(l, 0, y));
+  g.restore();
+}
+
 function listRowAt(_menu, g, hits, x0, y, rw0, H, gap, pad, u, label, act, { on = false, right = "", remove = null }, font, text, button, box) {
   const rw = rw0 - (remove ? H + gap : 0);
   if (on) box(x0, y, rw, H, "rgba(255,255,255,.18)");

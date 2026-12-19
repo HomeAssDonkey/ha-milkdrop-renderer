@@ -4,6 +4,27 @@ Newest first.
 
 ## Unreleased
 
+## 0.7.2
+
+- CLAUDE.md now describes the project (layout, versioning, tests). Nothing to do.
+- **The old built-in Squeezelite player is gone.** Music Assistant's own MilkDrop plugin (`player`, or a channel's
+  `player`) does its job for every kind of speaker, without grouping or a second stream. The options
+  `squeezelite_server` and `player_name` are removed (Home Assistant drops them from your options by itself), and the
+  image is smaller without Squeezelite. **After updating:** if you still had `squeezelite_server` set, set `player` to
+  the Music Assistant player you want to visualize instead, and remove the old **Visualizer** player from Music
+  Assistant (Settings → Players).
+- **The song title can be drawn in the inverse colours of the visualizer.** The app now draws the song title itself
+  instead of leaving it to butterchurn, with a new setting `titleStyle`: `white` (white with a dark edge, the default),
+  `invert` (each letter shows the inverse of the picture under it, so it always stands out) or `invert-outline` (the
+  inverse with a dark edge, for when the picture is mid-grey and the inverse alone would disappear). Choose it from a
+  settings page (`{"type":"settings","titleStyle":"invert"}` on `/control`), or on a thin screen from the buttons in
+  the picture: **Settings → Song title**. The title shows for 6 seconds, fading in and out, on up to two lines and
+  smaller if it has to be. It costs almost nothing: only while a title shows is the picture copied once more before
+  it is made into a JPEG. In the buttons' Settings panel the frame rate moved into the "Skip slower than" line, and
+  "Try … skipped again" sits beside "Then switch", to make room.
+  After merging: update the app. Titles stay white until you pick another style; they now fade in and grow a little
+  instead of butterchurn's flying text.
+
 ## 0.7.1
 
 - **A black picture now fixes itself.** Now and then the drawing page (Chromium) came up after a restart, for example

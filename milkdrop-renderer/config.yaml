@@ -1,5 +1,5 @@
 name: Milkdrop renderer
-version: "0.7.1"
+version: "0.7.2"
 slug: milkdrop_renderer
 description: >-
   Draws the Milkdrop visualizer on this machine's GPU and streams it to a
@@ -25,8 +25,6 @@ options:
   jpeg_quality: 80
   gpu: true
   audio_device: ""
-  squeezelite_server: ""
-  player_name: Visualizer
   music_assistant: ""
   music_assistant_token: ""
   player: ""
@@ -38,8 +36,6 @@ schema:
   jpeg_quality: int(30,95)
   gpu: bool
   audio_device: str?
-  squeezelite_server: str?
-  player_name: str?
   music_assistant: str?
   music_assistant_token: password?
   player: str?
