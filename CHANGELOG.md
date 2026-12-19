@@ -6,6 +6,7 @@ Newest first.
 
 ## 0.7.2
 
+- CLAUDE.md now describes the project (layout, versioning, tests). Nothing to do.
 - **The old built-in Squeezelite player is gone.** Music Assistant's own MilkDrop plugin (`player`, or a channel's
   `player`) does its job for every kind of speaker, without grouping or a second stream. The options
   `squeezelite_server` and `player_name` are removed (Home Assistant drops them from your options by itself), and the
