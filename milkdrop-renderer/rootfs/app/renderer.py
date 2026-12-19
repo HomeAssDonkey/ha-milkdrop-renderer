@@ -63,9 +63,12 @@ PORT = int(os.environ.get("MILKDROP_PORT", "8098"))
 BOUNDARY = "milkdropframe"
 STATE_FILE = Path(os.environ.get("STATE_FILE", "/data/state.json"))
 # what render.js starts with; changeOn: "beat", "downbeat" or "clock" (don't wait for the music)
-TUNING = {"cycle": 30, "minFps": 0, "delayMs": 200, "changeOn": "beat", "locked": False}   # locked: keep this preset
+# titleStyle: how the song title is drawn: "white", "invert" (the inverse of the picture under it) or "invert-outline"
+TUNING = {"cycle": 30, "minFps": 0, "delayMs": 200, "changeOn": "beat", "locked": False,   # locked: keep this preset
+          "titleStyle": "white"}
 LIMITS = {"cycle": (0, 3600), "minFps": (0, 60), "delayMs": (0, 10000)}
 CHANGE_ON = ("beat", "downbeat", "clock")
+TITLE_STYLES = ("white", "invert", "invert-outline")
 MAX_LISTS, MAX_IN_LIST, LIST_NAME = 30, 2000, 40       # lists of favorite presets
 LIVE_SECONDS = 3                                       # audio this recently = "sending audio"
 PLAYER_RATE = 48000                                    # the built-in player always plays at this rate
@@ -118,6 +121,8 @@ def clean_settings(m):
         out["changeOn"] = m["changeOn"]
     if isinstance(m.get("locked"), bool):
         out["locked"] = m["locked"]
+    if m.get("titleStyle") in TITLE_STYLES:
+        out["titleStyle"] = m["titleStyle"]
     return out
 
 

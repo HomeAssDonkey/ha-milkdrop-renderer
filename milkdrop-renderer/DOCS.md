@@ -127,8 +127,14 @@ app's own storage across restarts; "Any device" restores the old behaviour.
 `/control` (`/control?channel=garage`) is a WebSocket for a settings page (no audio). It sends the channel's state
 (`control`: the channel, the chosen device, the sources it can see, the tuning, and `player`: the Music Assistant
 player and what its feed is doing; `status`: presets, what it draws with, frames a second) and takes the same
-commands as `/audio` (`settings` with any of `cycle`, `minFps`, `delayMs`, `changeOn`; `next`, `prev`, `preset`, `forget_slow`) plus
-`{"type":"source","device":"player-1"}` (empty = any device). The tuning is kept across restarts too.
+commands as `/audio` (`settings` with any of `cycle`, `minFps`, `delayMs`, `changeOn`, `titleStyle`; `next`, `prev`, `preset`,
+`forget_slow`, `title`) plus `{"type":"source","device":"player-1"}` (empty = any device). The tuning is kept across restarts too.
+
+`{"type":"title","title":"Song name"}` shows the song title over the picture for 6 seconds (fading in and out, on up
+to two lines). `titleStyle` says how it is drawn: `white` (the default, white with a dark edge), `invert` (the inverse
+of the picture under the letters, so it always stands out from the colours behind it) or `invert-outline` (the
+inverse with a dark edge, which keeps it readable where the picture is mid-grey). It can also be changed from the
+buttons in the picture: **Settings → Song title**.
 
 Favorites are named lists of presets, the same ones for every channel. `control` has them as `lists`, and the one this
 channel plays as `playing` (empty = all presets). `{"type":"list","op":…,"name":…}` changes them: `create` (with a

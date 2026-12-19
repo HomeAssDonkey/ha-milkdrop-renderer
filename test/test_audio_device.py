@@ -39,7 +39,8 @@ async def main():
         st = await recv_until(ctl, lambda m: m["type"] == "control" and len(m["sources"]) == 2)
         assert st["device"] == "player-1", st                      # from the option
         assert {x["name"] for x in st["sources"]} == {"player-1", "player-2"}, st
-        assert st["settings"] == {"cycle": 30, "minFps": 0, "delayMs": 200, "changeOn": "beat", "locked": False}, st
+        assert st["settings"] == {"cycle": 30, "minFps": 0, "delayMs": 200, "changeOn": "beat", "locked": False,
+                                     "titleStyle": "white"}, st
         print("control state ok:", st["device"], [x["name"] for x in st["sources"]])
         # a viewer starts: only player-1 is asked to send
         view = await s.get(f"{base}/stream")
