@@ -14,7 +14,15 @@ function page({ fps = 25, every = () => 1, encodeMs = null } = {}) { // the pict
   const presets = Object.fromEntries(names.map((n) => [n, { n }]));
   const viz = { loadPreset: (p, blend) => shown.push({ at: now, name: p.n, blend }), render() {}, setRendererSize() {} };
   // a 2D context that draws nothing; text is 8 px a letter
-  const ctx2d = new Proxy({}, { get: (_, k) => (k === "measureText" ? (s) => ({ width: String(s).length * 8 }) : () => {}), set: () => true });
+  // what is set on it is kept in `sets`, and fillText calls in `filled` (with the blend mode at the time)
+  const sets = [], filled = [];
+  let blend = "source-over";
+  const ctx2d = new Proxy({}, {
+    get: (_, k) => (k === "measureText" ? (s) => ({ width: String(s).length * 8 })
+      : k === "fillText" ? (s) => filled.push({ s: String(s), blend })
+      : k === "restore" ? () => { blend = "source-over"; } : () => {}),
+    set: (_, k, v) => { sets.push([k, v]); if (k === "globalCompositeOperation") blend = v; return true; },
+  });
   const blobs = [], pending = [];
   const canvas = () => ({
     getContext: (kind) => (kind === "2d" ? ctx2d : { getExtension: () => null }),
@@ -35,7 +43,7 @@ function page({ fps = 25, every = () => 1, encodeMs = null } = {}) { // the pict
   say({ type: "config", width: 64, height: 40, fps, channels: 1 });
   say({ type: "run", on: true });
   return {
-    shown, sent, say, names, blobs,
+    shown, sent, say, names, blobs, sets, filled,
     touch(gesture, x = 0.5, y = 0.5) {
       sock.onmessage({ data: JSON.stringify({ ch: 0, type: "touch", id: ++ticks, gesture, x, y }) });
       return sent.filter((m) => m.type === "touched").at(-1).close;
@@ -192,12 +200,14 @@ test("the buttons send what they do to the app, which keeps it", () => {
   at(100, 353); p.run(0.1); // New list with it
   assert.deepEqual(does().at(-1), { type: "list", op: "create", name: "Favorites 2", preset: p.shown.at(-1).name });
   at(650, 417); p.run(0.1); // Settings
-  at(674, 199); p.run(0.1); // + beside "Skip presets slower than"
+  at(674, 147); p.run(0.1); // + beside "Skip slower than"
   const set = does().at(-1);
   assert.equal(set.type, "settings");
   assert.equal(set.minFps, 5);
-  at(674, 250); p.run(0.1); // + beside the least time
+  at(674, 198); p.run(0.1); // + beside the least time
   assert.equal(does().at(-1).cycle, 35);
+  at(674, 250); p.run(0.1); // + beside "Song title"
+  assert.equal(does().at(-1).titleStyle, "invert");
   at(560, 353); p.run(0.1); // On the downbeat
   assert.equal(does().at(-1).changeOn, "downbeat");
 });
@@ -290,4 +300,48 @@ test("resume: back on the preset it was playing before a restart", () => {
   assert.equal(p.shown.at(-1).name, "f");
   p.say({ type: "resume", name: "no such preset" });
   assert.equal(p.shown.at(-1).name, "f");
+});
+
+test("the song title is drawn over the picture for a few seconds, then the picture goes out as it is", () => {
+  const p = page({ fps: 30 });
+  p.run(0.5);
+  const plain = p.blobs.at(-1);
+  p.say({ type: "title", title: "Let Him In Anyway" });
+  p.run(1);
+  assert.notEqual(p.blobs.at(-1), plain, "while the title shows, the picture is the one with the title on it");
+  assert.ok(p.filled.length, "the title is drawn");
+  p.run(6);
+  assert.equal(p.blobs.at(-1), plain, "after it, the picture is sent straight from Milkdrop again");
+});
+
+for (const [style, inverse, edge] of [["white", false, true], ["invert", true, false], ["invert-outline", true, true]]) {
+  test(`title style ${style}: ${inverse ? "the inverse of the picture" : "white"}${edge ? ", with a dark edge" : ""}`, () => {
+    const p = page({ fps: 30 });
+    p.say({ type: "settings", titleStyle: style });
+    p.say({ type: "title", title: "Song" });
+    p.run(1);
+    const text = p.filled.filter((f) => f.s === "Song");
+    assert.ok(text.length);
+    assert.ok(text.every((f) => (f.blend === "difference") === inverse));
+    assert.equal(p.sets.some(([k, v]) => k === "strokeStyle" && /rgba\(0,0,0/.test(v)), edge);
+  });
+}
+
+test("an unknown title style is ignored", () => {
+  const p = page({ fps: 30 });
+  p.say({ type: "settings", titleStyle: "invert" });
+  p.say({ type: "settings", titleStyle: "rainbow" });
+  p.say({ type: "title", title: "Song" });
+  p.run(1);
+  assert.ok(p.filled.filter((f) => f.s === "Song").every((f) => f.blend === "difference"));
+});
+
+test("a long title is split over two lines and made smaller, not cut", () => {
+  const p = page({ fps: 30 });
+  p.say({ type: "config", width: 640, height: 400, fps: 30, channels: 1 });
+  p.say({ type: "title", title: "A Very Long Song Title That Will Not Fit On One Line At All Even When It Is Drawn Quite Small Today" });
+  p.run(1);
+  const lines = [...new Set(p.filled.map((f) => f.s))];
+  assert.equal(lines.length, 2, lines.join(" | "));
+  assert.equal(lines.join(" "), "A Very Long Song Title That Will Not Fit On One Line At All Even When It Is Drawn Quite Small Today");
 });
