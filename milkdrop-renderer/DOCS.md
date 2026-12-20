@@ -106,11 +106,20 @@ player and what its feed is doing; `status`: presets, what it draws with, frames
 commands as `/audio` (`settings` with any of `cycle`, `minFps`, `delayMs`, `changeOn`, `titleStyle`; `next`, `prev`, `preset`,
 `forget_slow`, `title`) plus `{"type":"source","device":"player-1"}` (empty = any device). The tuning is kept across restarts too.
 
-`{"type":"title","title":"Song name"}` shows the song title over the picture for 6 seconds (fading in and out, on up
-to two lines). `titleStyle` says how it is drawn: `white` (the default, white with a dark edge), `invert` (the inverse
-of the picture under the letters, so it always stands out from the colours behind it) or `invert-outline` (the
-inverse with a dark edge, which keeps it readable where the picture is mid-grey). It can also be changed from the
-buttons in the picture: **Settings → Song title**.
+`minFps` (**Skip slower than** in the picture's Settings) skips presets this machine can't keep up with. Each preset
+is measured for a few seconds after it fades in, by the pictures really made (drawn, read back from the GPU and turned
+into a JPEG), not only the ones drawn. A preset that brings the drawing page down is treated the same way: one that
+was showing when Chromium crashed, that made the GPU give up (WebGL context lost) or that froze the picture
+(black for `BLACK_SECONDS` after real pictures) is skipped from then on, and is never the preset the app comes back
+to after the restart (with `minFps` off it is only not come back to). The preset resumed after a restart is measured
+again too. `forget_slow` (**Try … skipped again**) clears the list.
+
+Song titles show over the picture for 6 seconds (fading in and out, on up to two lines). A channel with a Music
+Assistant `player` gets them by itself: the song playing when the channel is opened, then each new one. Anything else
+can send `{"type":"title","title":"Song name"}`. `titleStyle` says how it is drawn: `white` (the default, white with a
+dark edge), `invert` (the inverse of the picture under the letters, so it always stands out from the colours behind
+it), `invert-outline` (the inverse with a dark edge, which keeps it readable where the picture is mid-grey) or `off`
+(no titles). It can also be changed from the buttons in the picture: **Settings → Song title**.
 
 Favorites are named lists of presets, the same ones for every channel. `control` has them as `lists`, and the one this
 channel plays as `playing` (empty = all presets). `{"type":"list","op":…,"name":…}` changes them: `create` (with a

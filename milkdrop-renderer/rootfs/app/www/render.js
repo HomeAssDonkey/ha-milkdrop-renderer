@@ -22,7 +22,7 @@ class Chan {
     document.body.appendChild(this.canvas);
     Object.assign(this, {
       viz: null, names: presetNames.slice().sort(() => Math.random() - 0.5), idx: -1,
-      run: false, cycle: 30, minFps: 0, delayMs: 200, loaded: 0, judgeFrom: Infinity, judgeFrames: 0,
+      run: false, cycle: 30, minFps: 0, delayMs: 200, loaded: 0, judgeFrom: Infinity, judgeMade: 0,
       slow: new Set(), busy: false, frames: 0, fpsT: 0, shownFps: 0, last: 0,
       // what really reaches the viewers: pictures sent, drawn ones that were skipped, and the time a JPEG takes
       sent: 0, dropped: 0, encMs: 0, shownDrawn: 0, shownDropped: 0, shownEnc: 0,
@@ -36,6 +36,9 @@ class Chan {
     this.viz = bc.createVisualizer(new AudioContext(), this.canvas, {
       width: cfg.w, height: cfg.h, pixelRatio: 1, textureRatio: 1,
     });
+    // a preset that hangs the GPU makes Chromium take the WebGL context away: the app is told which preset it was,
+    // skips it and restarts Chromium (the picture would stay black otherwise)
+    this.canvas.addEventListener?.("webglcontextlost", () => send({ type: "lost", ch: this.i, preset: this.names[this.idx] || "" }));
     this.next(0);
   }
 
@@ -109,9 +112,16 @@ class Chan {
     this.idx = this.names.indexOf(name);
     this.viz.loadPreset(presets[name], blend);
     this.loaded = performance.now();
-    this.judgeFrom = judge && this.minFps > 0 && !this.slow.has(name) ? this.loaded + (blend + this.fits(1.5, 0.15)) * 1000 : Infinity;
-    this.judgeFrames = 0;
+    this.judge(judge, blend);
     this.status();
+  }
+  // Start judging the preset that is showing: after the fade and a moment to settle, the pictures really made
+  // (drawn, read back from the GPU and made into a JPEG) are counted for a few seconds. Drawn alone is not enough:
+  // a preset that is heavy on the GPU still "draws" at full speed while reading each picture back crawls.
+  judge(on = true, blend = 0) {
+    const name = this.names[this.idx];
+    this.judgeFrom = on && this.minFps > 0 && name && !this.slow.has(name) ? performance.now() + (blend + this.fits(1.5, 0.15)) * 1000 : Infinity;
+    this.judgeMade = 0;
   }
   status() {
     send({ type: "status", ch: this.i, gl, preset: this.names[this.idx] || "",
@@ -148,6 +158,7 @@ class Chan {
       const menu = this.menu.active(t), title = this.titleShows(t);
       const shot = menu || title ? this.menu.paint(this.canvas, t, menu, title) : this.canvas;
       shot.toBlob(async (b) => {
+        if (began >= this.judgeFrom) this.judgeMade++;
         if (b && ws?.readyState === 1) {
           const jpeg = new Uint8Array(await b.arrayBuffer());
           const out = new Uint8Array(jpeg.length + 1);
@@ -171,12 +182,11 @@ class Chan {
       this.status();
     }
     if (t > this.judgeFrom && !this.locked) {   // a locked preset is kept, however slow
-      this.judgeFrames++;
       const secs = (t - this.judgeFrom) / 1000;
       if (secs >= this.fits(3, 0.5)) {
         this.judgeFrom = Infinity;
         // asking for more than can be reached would skip every preset
-        if (this.judgeFrames / secs < Math.min(this.minFps, reach() * 0.9)) { this.slow.add(this.names[this.idx]); this.next(0); return; }
+        if (this.judgeMade / secs < Math.min(this.minFps, reach() * 0.9)) { this.slow.add(this.names[this.idx]); this.next(0); return; }
       }
     }
     // by the clock if that is the setting, if there are no beats, or if the right one doesn't come
@@ -184,7 +194,7 @@ class Chan {
     if (!this.locked && this.cycle > 0 && over > 0 && (this.changeOn === "clock" || !this.beats() || over > 8000)) this.next();
   }
 
-  titleShows(t) { return !!this.title && t - this.titleAt < TITLE_MS; }
+  titleShows(t) { return !!this.title && this.titleStyle !== "off" && t - this.titleAt < TITLE_MS; }
 
   handle(m) {
     switch (m.type) {
@@ -196,6 +206,8 @@ class Chan {
         if (m.minFps != null && Number(m.minFps) !== this.minFps) {
           if (this.tuned) { this.slow.clear(); this.status(); } // another limit: judge them again
           this.minFps = Number(m.minFps);
+          // the first preset is chosen before the settings come: judge it now (and the one showing at a new limit)
+          if (this.judgeFrom === Infinity) { this.judge(); this.status(); }
         }
         if (m.changeOn) this.changeOn = m.changeOn;
         if (typeof m.locked === "boolean" && m.locked !== this.locked) { this.locked = m.locked; this.status(); }
@@ -203,7 +215,7 @@ class Chan {
         if (m.delayMs != null) this.delayMs = Number(m.delayMs);
         if (TITLE_STYLES.some(([k]) => k === m.titleStyle)) this.titleStyle = m.titleStyle;
         break;
-      case "resume": if (presets[m.name]) this.choose(m.name, 0); break;   // the preset it was on before a restart
+      case "resume": if (presets[m.name]) this.choose(m.name, 0, true); break;   // the preset it was on before a restart (judged again)
       case "swipe": this.menu.touch(m.dir === "down" ? "down" : "up", 0.5, 0.5, performance.now()); break;   // from a settings page
       case "next": this.next(0, 1); break;
       case "prev": this.next(0, -1); break;
@@ -218,7 +230,11 @@ class Chan {
         if (here && !this.only.has(this.names[this.idx])) this.next(0.5);
         break;
       }
-      case "slow": for (const n of m.names || []) if (presets[n]) this.slow.add(n); this.status(); break;
+      case "slow":
+        for (const n of m.names || []) if (presets[n]) this.slow.add(n);
+        if (this.slow.has(this.names[this.idx]) && !this.locked) this.next(0);   // not on one the app found too slow
+        else this.status();
+        break;
       case "forget_slow": this.slow.clear(); this.status(); break;
       // drawn by us (drawTitle), not by butterchurn, so it can be white or the inverse of the picture under it
       case "title": if (m.title) { this.title = String(m.title).slice(0, 200); this.titleAt = performance.now(); } break;
@@ -238,8 +254,8 @@ const HIDE_MS = 20000, FLASH_MS = 3000;
 const pretty = (n) => String(n || "").replace(/\.milk$/i, "");
 const CHANGE_ON = [["clock", "Right away"], ["beat", "On a beat"], ["downbeat", "On the downbeat"]];
 // The song title: white with a dark edge, the inverse of the picture under it, or that with a dark edge as well
-// (the inverse alone disappears where the picture is mid-grey). Same names in renderer.py.
-const TITLE_STYLES = [["white", "White"], ["invert", "Inverted"], ["invert-outline", "Inverted + edge"]];
+// (the inverse alone disappears where the picture is mid-grey), or none. Same names in renderer.py.
+const TITLE_STYLES = [["white", "White"], ["invert", "Inverted"], ["invert-outline", "Inverted + edge"], ["off", "Off"]];
 const TITLE_MS = 6000, TITLE_FADE_IN = 400, TITLE_FADE_OUT = 1200;
 function newListName(lists) {
   if (!lists.Favorites) return "Favorites";

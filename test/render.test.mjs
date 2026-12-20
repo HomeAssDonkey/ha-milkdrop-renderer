@@ -23,8 +23,9 @@ function page({ fps = 25, every = () => 1, encodeMs = null } = {}) { // the pict
       : k === "restore" ? () => { blend = "source-over"; } : () => {}),
     set: (_, k, v) => { sets.push([k, v]); if (k === "globalCompositeOperation") blend = v; return true; },
   });
-  const blobs = [], pending = [];
+  const blobs = [], pending = [], listeners = {};
   const canvas = () => ({
+    addEventListener: (k, f) => { listeners[k] = f; },
     getContext: (kind) => (kind === "2d" ? ctx2d : { getExtension: () => null }),
     // without encodeMs a picture is never made; with it, each takes that long (a number, or a function of the time)
     toBlob(f) { blobs.push(this); if (encodeMs == null) f(null); else pending.push({ f, due: now + (typeof encodeMs === "function" ? encodeMs(now) : encodeMs) }); },
@@ -44,6 +45,7 @@ function page({ fps = 25, every = () => 1, encodeMs = null } = {}) { // the pict
   say({ type: "run", on: true });
   return {
     shown, sent, say, names, blobs, sets, filled,
+    lose: () => listeners.webglcontextlost(),
     touch(gesture, x = 0.5, y = 0.5) {
       sock.onmessage({ data: JSON.stringify({ ch: 0, type: "touch", id: ++ticks, gesture, x, y }) });
       return sent.filter((m) => m.type === "touched").at(-1).close;
@@ -344,4 +346,57 @@ test("a long title is split over two lines and made smaller, not cut", () => {
   const lines = [...new Set(p.filled.map((f) => f.s))];
   assert.equal(lines.length, 2, lines.join(" | "));
   assert.equal(lines.join(" "), "A Very Long Song Title That Will Not Fit On One Line At All Even When It Is Drawn Quite Small Today");
+});
+
+test("a preset that is heavy on the GPU is skipped: it draws at full speed but its pictures come slowly", async () => {
+  let p = null;
+  p = page({ fps: 30, encodeMs: () => (p?.shown.at(-1)?.name === "c" ? 150 : 10) });
+  p.say({ type: "settings", cycle: 6, changeOn: "clock", minFps: 15 });
+  await p.runEncoding(90);
+  assert.deepEqual(p.status().slow, ["c"]);
+});
+
+test("the preset resumed after a restart is judged too", () => {
+  const p = page({ fps: 30, every: (n) => (n === "f" ? 5 : 1) });
+  p.say({ type: "settings", cycle: 30, changeOn: "clock", minFps: 20 });
+  p.say({ type: "resume", name: "f" });
+  p.run(8);
+  assert.deepEqual(p.status().slow, ["f"]);
+  assert.notEqual(p.shown.at(-1).name, "f");
+});
+
+test("the first preset, chosen before the settings come, is judged once they do", () => {
+  let first = null;
+  const p = page({ fps: 30, every: (n) => (n === first ? 5 : 1) });
+  first = p.shown[0].name;
+  p.say({ type: "settings", cycle: 30, changeOn: "clock", minFps: 20 });
+  p.run(8);
+  assert.deepEqual(p.status().slow, [first]);
+});
+
+test("told that the preset showing is too slow (the app found it brought the page down), it moves on", () => {
+  const p = page({ fps: 30 });
+  p.say({ type: "settings", cycle: 30, changeOn: "clock", minFps: 20 });
+  const now = p.shown.at(-1).name;
+  p.say({ type: "slow", names: [now] });
+  assert.notEqual(p.shown.at(-1).name, now);
+  assert.ok(p.status().slow.includes(now));
+});
+
+test("WebGL taken away: the app is told which preset did it", () => {
+  const p = page({ fps: 30 });
+  p.say({ type: "preset", name: "d" });
+  p.lose();
+  assert.deepEqual(p.sent.at(-1), { type: "lost", ch: 0, preset: "d" });
+});
+
+test("title style off: a title that comes is not drawn", () => {
+  const p = page({ fps: 30 });
+  p.say({ type: "settings", titleStyle: "off" });
+  p.run(0.5);
+  const plain = p.blobs.at(-1);
+  p.say({ type: "title", title: "Band – Song" });
+  p.run(1);
+  assert.equal(p.blobs.at(-1), plain, "the picture goes out as it is");
+  assert.equal(p.filled.length, 0);
 });

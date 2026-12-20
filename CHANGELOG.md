@@ -4,6 +4,24 @@ Newest first.
 
 ## Unreleased
 
+## 0.7.3
+
+- **"Skip slower than" now catches presets that are heavy on the GPU.** It used to count the pictures *drawn*, but a
+  heavy preset still draws at full speed while reading each picture back from the GPU crawls, so viewers got a few
+  frames a second and the preset was never skipped. It now counts the pictures really made.
+- **A preset that crashes or freezes the visualizer is not come back to.** After Chromium restarted, the app went
+  straight back to the preset it was on, without measuring it, so a preset that brought it down (for example
+  "martin + flexi - diamond cutter") did it again and again. Now a preset that was showing when Chromium crashed, that
+  made the GPU give up (the WebGL picture was taken away), or that froze the picture is skipped from then on (with
+  "Skip slower than" on; with it off it is only not resumed), a lock on it is lifted, and the preset resumed after a
+  restart is measured again like any other. The first preset after a restart is measured as well (it used to be
+  chosen before the settings arrived, so it never was).
+- **Song titles now actually show.** Nothing was sending titles to the app, so the Song title setting had nothing to
+  apply to. A channel with a Music Assistant `player` now gets them by itself: the song playing when Milkdrop is
+  opened, then each new song. **Settings → Song title** has a new choice, **Off**.
+- After merging: update the app. Then, in the picture's Settings, press **Try … skipped again** once if presets were
+  skipped before, so they are measured the new way.
+
 ## 0.7.2
 
 - CLAUDE.md now describes the project (layout, versioning, tests). Nothing to do.

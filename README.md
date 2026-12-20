@@ -13,6 +13,8 @@ then install **Milkdrop renderer**. Setup and options: [milkdrop-renderer/DOCS.m
 ```bash
 python3 test/test_audio_device.py    # needs python3-aiohttp; starts renderer.py without Chromium
 python3 test/test_plugin_feed.py     # channels fed by a stand-in Music Assistant plugin
+python3 test/test_crash_blame.py     # a preset that crashes or freezes the page is skipped and not resumed
+python3 test/test_titles.py          # song titles from a stand-in Music Assistant
 FALSY_WS=1 python3 test/test_audio_device.py   # the same, with older aiohttp's behaviour
 ```
 
