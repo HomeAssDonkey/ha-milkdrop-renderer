@@ -4,6 +4,19 @@ Newest first.
 
 ## Unreleased
 
+## 0.7.4
+
+- **All of Milkdrop's words and buttons now take the song title's look.** The preset name that pops up, the button
+  labels and outlines, and the words in the Favorite, Presets and Settings panels are drawn the same way as the song
+  title: with **Inverted** each letter and button edge is the inverse of the picture under it, with **Inverted + edge**
+  it also gets a dark edge, and with **White** (or with the title **Off**) they stay white with a dark edge as before.
+  The setting is still the one in **Settings → Song title & text** (renamed from "Song title"; `titleStyle` is
+  unchanged).
+- With an inverted look, the chosen button or row (the switch mode, the list tab, the preset playing) is marked by a
+  darker fill and a thicker edge instead of a lighter fill, which would wash out the inverse letters on it.
+- "Inverted + edge" no longer runs over the − button in Settings.
+- After merging: update the app. If you already picked Inverted, the menus switch over by themselves.
+
 ## 0.7.3
 
 - **"Skip slower than" now catches presets that are heavy on the GPU.** It used to count the pictures *drawn*, but a
