@@ -60,12 +60,13 @@ PORT = int(os.environ.get("MILKDROP_PORT", "8098"))
 BOUNDARY = "milkdropframe"
 STATE_FILE = Path(os.environ.get("STATE_FILE", "/data/state.json"))
 # what render.js starts with; changeOn: "beat", "downbeat" or "clock" (don't wait for the music)
-# titleStyle: how the song title is drawn: "white", "invert" (the inverse of the picture under it) or "invert-outline"
+# titleStyle: how the song title is drawn: "white", "invert" (the inverse of the picture under it), "invert-outline",
+# or "off" (not shown)
 TUNING = {"cycle": 30, "minFps": 0, "delayMs": 200, "changeOn": "beat", "locked": False,   # locked: keep this preset
           "titleStyle": "white"}
 LIMITS = {"cycle": (0, 3600), "minFps": (0, 60), "delayMs": (0, 10000)}
 CHANGE_ON = ("beat", "downbeat", "clock")
-TITLE_STYLES = ("white", "invert", "invert-outline")
+TITLE_STYLES = ("white", "invert", "invert-outline", "off")
 MAX_LISTS, MAX_IN_LIST, LIST_NAME = 30, 2000, 40       # lists of favorite presets
 LIVE_SECONDS = 3                                       # audio this recently = "sending audio"
 MAX_CHANNELS = 8
@@ -377,6 +378,69 @@ class PluginFeed:
                 await self.c.to_page_bytes(BEAT, flags)
 
 
+class TitleFeed:
+    """The song titles of a channel's Music Assistant `player`, for the page to show over the picture: the one playing
+    when the channel starts being watched, then each new one. Only while the channel is watched."""
+
+    def __init__(self, channel):
+        self.c = channel
+        self.last = None            # the title shown last on this watch
+        self.error = ""
+
+    async def run(self):
+        ma = self.c.r.ma
+        if ma is None:
+            return
+        while True:
+            if not self.c.watched():
+                self.last = None    # shown again when it is opened again
+                await self.c.watch_event.wait()
+                continue
+            try:
+                pid = await ma.player_id(self.c.player) or await ma.player_id(self.c.player, refresh=True)
+                if pid:
+                    await self.session(ma, pid)
+            except asyncio.CancelledError:
+                raise
+            except Exception as err:          # noqa: BLE001 - report once and retry whatever went wrong
+                e = str(err) or type(err).__name__
+                if e != self.error:
+                    log(f"{self.c.label()}: no song titles from Music Assistant ({e})")
+                    self.error = e
+            await asyncio.sleep(10)
+
+    async def session(self, ma, pid):
+        """Music Assistant's API sends every player's changes (player_updated events) once authenticated."""
+        async with aiohttp.ClientSession() as s, s.ws_connect(f"{ma.base}/ws", heartbeat=30,
+                                                               max_msg_size=32 << 20) as ws:
+            await ws.send_str(json.dumps({"message_id": "auth", "command": "auth", "args": {"token": ma.token}}))
+            await ws.send_str(json.dumps({"message_id": "players", "command": "players/all"}))
+            async for msg in ws:
+                if not self.c.watched():
+                    return
+                if msg.type != WSMsgType.TEXT:
+                    continue
+                m = json.loads(msg.data)
+                if m.get("message_id") in ("auth", "players") and "error_code" in m:
+                    raise RuntimeError(m.get("details") or m["error_code"])
+                if m.get("message_id") == "players":
+                    for p in m.get("result") or []:
+                        if isinstance(p, dict) and p.get("player_id") == pid:
+                            await self.media(p.get("current_media"))
+                elif m.get("event") == "player_updated" and m.get("object_id") == pid:
+                    await self.media((m.get("data") or {}).get("current_media"))
+                self.error = ""
+
+    async def media(self, cm):
+        if not isinstance(cm, dict):
+            return
+        title, artist = (" ".join(str(cm.get(k) or "").split()) for k in ("title", "artist"))
+        text = f"{artist} – {title}" if artist and title else title
+        if text and text != self.last:
+            self.last = text
+            await self.c.to_page({"type": "title", "title": text})
+
+
 class Channel:
     def __init__(self, r, idx, spec, state):
         self.r, self.idx, self.id, self.name = r, idx, spec["id"], spec["name"]
@@ -389,10 +453,12 @@ class Channel:
         self.frame = None           # latest JPEG
         self.frame_event = asyncio.Event()
         self.lit = time.monotonic() # when a real (not black) picture last came, or when watching began
+        self.drew = False           # a real picture came from this page: a black one now means it froze
         self.status = {"type": "status", "presets": [], "preset": "", "fps": 0}
         # Music Assistant's waveform of `player`: one more source to listen to
         self.plugin_info = {"id": "music-assistant", "name": self.player, "ip": "Music Assistant", "last": 0.0} if self.player else None
         self.feed = PluginFeed(self) if self.player else None
+        self.titles = TitleFeed(self) if self.player else None
         if isinstance(state.get("device"), str):
             self.device = state["device"]
         elif spec["device"]:
@@ -410,6 +476,24 @@ class Channel:
 
     def tuning(self):
         return {**TUNING, **self.settings}
+
+    async def blame(self, name, why):
+        """The preset `name` brought the drawing page down (froze it, lost the GPU, or was showing when Chromium
+        died): it is not resumed after the restart, a lock on it is lifted, and with "Skip slower than" on it is
+        skipped from now on, like one that was measured too slow."""
+        if not name:
+            return
+        skip = self.tuning()["minFps"] > 0
+        log(f"{self.label()}: {name} {why}" + ("; skipping it from now on" if skip else "; not coming back to it"))
+        if self.preset == name:
+            self.preset = ""
+        if self.settings.get("locked"):
+            self.settings["locked"] = False
+            await self.control_changed()
+        if skip and name not in self.slow:
+            self.slow = clean_names(self.slow + [name])
+        self.r.save_state()
+        await self.to_page({"type": "slow", "names": self.slow})
 
     def watched(self):
         return bool(self.viewers) or time.monotonic() - self.unwatched_at < GRACE
@@ -513,6 +597,9 @@ class Renderer:
         self.gpu = bool(opts.get("gpu", True))
         self.chromium = None
         self.black_restarts = 0     # Chromium restarts for a black picture since the last real one
+        self.meant = False          # the page is going away because the app said so: no preset is to blame
+        self.closing = False        # the app is shutting down
+        self.later = set()          # tasks started from the page's socket
         ma = str(opts.get("music_assistant") or "").strip()
         token = str(opts.get("music_assistant_token") or "").strip()
         self.ma = MusicAssistant(ma, token) if ma and token else None
@@ -571,12 +658,15 @@ class Renderer:
         ws = web.WebSocketResponse(max_msg_size=8 << 20)
         await ws.prepare(request)
         if self.page is not None and not self.page.closed:
+            self.meant = True
             await self.page.close()
         self.page = ws
+        self.meant = False
         log("Render page connected")
         now = time.monotonic()
         for c in self.channels:
             c.lit = now                         # a fresh page gets the whole time to show a picture
+            c.drew = False
         o = self.opts
         await self.to_page({"type": "config", "width": o["width"], "height": o["height"], "fps": o["fps"],
                             "jpeg_quality": o["jpeg_quality"], "channels": len(self.channels)})
@@ -595,6 +685,7 @@ class Renderer:
                         c.frame = msg.data[1:]
                         if not self.is_black(c.frame):
                             c.lit = time.monotonic()
+                            c.drew = True
                             self.black_restarts = 0
                         c.frame_event.set()
                         c.frame_event = asyncio.Event()
@@ -623,18 +714,47 @@ class Renderer:
                         if isinstance(i, int) and 0 <= i < len(self.channels) and isinstance(cmd, dict) \
                                 and cmd.get("type") in PAGE_DOES:
                             await self.channels[i].command(cmd)
+                    elif m.get("type") == "lost":
+                        # a preset hung the GPU and Chromium took WebGL away: the page can't draw any more
+                        i = m.get("ch", 0)
+                        if isinstance(i, int) and 0 <= i < len(self.channels):
+                            c = self.channels[i]
+                            await c.blame(clean_names([m.get("preset")])[0] if clean_names([m.get("preset")])
+                                          else c.preset, "made the GPU give up (WebGL context lost)")
+                        self.restart_chromium()
                     elif m.get("type") == "nogl":
                         log(f"No WebGL 2 ({m.get('error', '')})")
                         if self.gpu:
                             log("The GPU didn't work: switching to software rendering (slow)")
                             self.gpu = False
-                            if self.chromium and self.chromium.returncode is None:
-                                self.chromium.kill()
+                            self.restart_chromium()
         finally:
             if self.page is ws:
                 self.page = None
+                if not self.meant and not self.closing:
+                    t = asyncio.create_task(self.blame_crash([(c, c.preset) for c in self.channels]))
+                    self.later.add(t)
+                    t.add_done_callback(self.later.discard)
+                for c in self.channels:
+                    c.drew = False
             log("Render page disconnected")
         return ws
+
+    async def blame_crash(self, showing):
+        """Chromium went down by itself (crashed, or killed for memory): the preset showing is the likely cause,
+        and coming back to it would bring it down again. Decided a moment later, so that the app shutting down
+        (which stops Chromium too) is not taken for a crash."""
+        await asyncio.sleep(2)
+        if self.meant or self.closing:
+            return
+        for c, name in showing:
+            await c.blame(name, "was showing when the drawing page went down")
+
+    def restart_chromium(self):
+        """Kill Chromium on purpose (run_chromium starts it again): the page going away is nobody's fault."""
+        self.meant = True
+        if self.chromium and self.chromium.returncode is None:
+            self.chromium.kill()
 
     def is_black(self, jpeg):
         return len(jpeg) < BLACK_BYTES_PER_PIXEL * int(self.opts["width"]) * int(self.opts["height"])
@@ -656,10 +776,13 @@ class Renderer:
             self.black_restarts += 1
             log(f"{stuck[0].label()}: the picture has been black for {BLACK_SECONDS:g} s, restarting Chromium "
                 f"({self.black_restarts} of {MAX_BLACK_RESTARTS})")
+            for c in stuck:
+                if c.drew:      # it had a picture on this page and lost it: the preset froze it
+                    await c.blame(c.preset, f"froze the picture for {BLACK_SECONDS:g} s")
             for c in self.channels:
                 c.lit = now + 20                # time for Chromium to start; the page connecting resets it
-            if self.chromium and self.chromium.returncode is None:
-                self.chromium.kill()
+                c.drew = False
+            self.restart_chromium()
 
     async def touch(self, request):
         """A touch on a screen that shows the picture itself (a thin screen board):
@@ -867,13 +990,17 @@ class Renderer:
         for c in self.channels:
             if c.feed:
                 tasks.append(c.feed.run())
+            if c.titles:
+                tasks.append(c.titles.run())
         app["tasks"] = [asyncio.create_task(t) for t in tasks]
+
+    async def shutting_down(self, _app):
+        self.closing = True
 
     async def stop(self, app):
         for t in app["tasks"]:
             t.cancel()
-        if self.chromium and self.chromium.returncode is None:
-            self.chromium.kill()
+        self.restart_chromium()     # shutting down: no preset is to blame
 
 
 def main():
@@ -889,6 +1016,7 @@ def main():
     app.router.add_get("/page", r.page_ws)
     app.router.add_static("/", WWW)
     app.on_startup.append(r.start)
+    app.on_shutdown.append(r.shutting_down)
     app.on_cleanup.append(r.stop)
     names = ", ".join((c.name or c.id) + (f" ← {c.player}" if c.player else "") for c in r.channels)
     log(f"Milkdrop renderer on port {PORT}: {opts['width']}×{opts['height']} at up to {opts['fps']} fps; channels: {names}")
