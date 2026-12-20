@@ -254,7 +254,8 @@ const HIDE_MS = 20000, FLASH_MS = 3000;
 const pretty = (n) => String(n || "").replace(/\.milk$/i, "");
 const CHANGE_ON = [["clock", "Right away"], ["beat", "On a beat"], ["downbeat", "On the downbeat"]];
 // The song title: white with a dark edge, the inverse of the picture under it, or that with a dark edge as well
-// (the inverse alone disappears where the picture is mid-grey), or none. Same names in renderer.py.
+// (the inverse alone disappears where the picture is mid-grey), or none. The preset name, the buttons and the
+// menus take the same look (white with an edge when the title is off). Same names in renderer.py.
 const TITLE_STYLES = [["white", "White"], ["invert", "Inverted"], ["invert-outline", "Inverted + edge"], ["off", "Off"]];
 const TITLE_MS = 6000, TITLE_FADE_IN = 400, TITLE_FADE_OUT = 1200;
 function newListName(lists) {
@@ -355,20 +356,34 @@ class Menu {
       while (s.length > 1 && g.measureText(s + "…").width > max) s = s.slice(0, -1);
       return s + "…";
     };
+    // the words and button edges take the same look as the song title: inverted (each letter the inverse of the
+    // picture under it), inverted with a dark edge, or white with a dark edge (also when the title is off)
+    const invert = c.titleStyle === "invert" || c.titleStyle === "invert-outline", edge = c.titleStyle !== "invert";
     const text = (s, x, y, align = "left", max = w) => {
       g.textAlign = align; g.textBaseline = "middle";
       s = fit(s, max);
       g.lineWidth = Math.max(2, u / 5); g.strokeStyle = "rgba(0,0,0,.85)"; g.lineJoin = "round";
-      g.strokeText(s, x, y); g.fillStyle = "#fff"; g.fillText(s, x, y);
+      if (edge) g.strokeText(s, x, y);
+      g.save();
+      if (invert) g.globalCompositeOperation = "difference";
+      g.fillStyle = "#fff"; g.fillText(s, x, y);
+      g.restore();
     };
+    // a chosen button or row: lighter, or (inverted) darker with a thicker edge, as a light fill would wash out the
+    // inverse letters on it
+    const ON = invert ? "on" : "rgba(255,255,255,.25)";
     const box = (x, y, bw, bh, fill) => {
+      const on = fill === "on";
       g.beginPath(); g.roundRect(x, y, bw, bh, u * 0.35);
-      if (fill) { g.fillStyle = fill; g.fill(); }
-      g.lineWidth = Math.max(1.5, u / 8); g.strokeStyle = "#fff"; g.stroke();
+      if (fill) { g.fillStyle = on ? "rgba(0,0,0,.65)" : fill; g.fill(); }
+      g.save();
+      if (invert) g.globalCompositeOperation = "difference";
+      g.lineWidth = Math.max(1.5, u / 8) * (on ? 2.2 : 1); g.strokeStyle = "#fff"; g.stroke();
+      g.restore();
     };
     const size = (label) => g.measureText(label).width + pad * 2;
     const button = (x, y, label, act, { on = false, width = size(label), off = false } = {}) => {
-      box(x, y, width, H, on ? "rgba(255,255,255,.25)" : "rgba(0,0,0,.35)");
+      box(x, y, width, H, on ? ON : "rgba(0,0,0,.35)");
       g.globalAlpha = off ? 0.45 : 1;
       text(label, x + width / 2, y + H / 2, "center", width - pad);
       g.globalAlpha = 1;
@@ -404,7 +419,7 @@ class Menu {
     const used = (n) => n * H + (n - 1) * gap + pad * 2;
     const panel = (n) => { const ph2 = used(Math.min(n, lines)); const y = bottom - gap - ph2; box(px, y, pw, ph2, "rgba(0,0,0,.72)"); return y + pad; };
     const inner = pw - pad * 2, x0 = px + pad;
-    const listRow = (y, label, act, opts = {}) => listRowAt(this, g, hits, x0, y, inner, H, gap, pad, u, label, act, opts, font, text, button, box);
+    const listRow = (y, label, act, opts = {}) => listRowAt(this, g, hits, x0, y, inner, H, gap, pad, u, label, act, { onFill: invert ? "on" : undefined, ...opts }, font, text, button, box);
     const names = Object.keys(this.lists);
 
     if (this.panel === "favorite") {
@@ -427,7 +442,7 @@ class Menu {
         if (act) {
           const b = H;
           button(x0 + inner - b, y, "+", () => act(1), { width: b });
-          font(u); text(value, x0 + inner - b - u * 3.2, y + H / 2, "center");
+          font(value.length > 9 ? u * 0.68 : u); text(value, x0 + inner - b - u * 3.2, y + H / 2, "center", u * 6.1);
           button(x0 + inner - b * 2 - u * 6.4, y, "−", () => act(-1), { width: b });
         } else text(value, x0 + inner, y + H / 2, "right");
         y += H + gap;
@@ -435,7 +450,7 @@ class Menu {
       line(`Skip slower than (now ${Math.round(c.shownFps)} of ${Math.round(reach())})`, c.minFps ? `${c.minFps} fps` : "off", (way) => this.settings({ minFps: stepFps(c.minFps, way, reach()) }));
       line("Least time between switches", seconds(c.cycle), (way) => this.settings({ cycle: stepSeconds(c.cycle, way) }));
       const ts = Math.max(0, TITLE_STYLES.findIndex(([k]) => k === c.titleStyle));
-      line("Song title", TITLE_STYLES[ts][1], (way) => this.settings({ titleStyle: TITLE_STYLES[(ts + way + TITLE_STYLES.length) % TITLE_STYLES.length][0] }));
+      line("Song title & text", TITLE_STYLES[ts][1], (way) => this.settings({ titleStyle: TITLE_STYLES[(ts + way + TITLE_STYLES.length) % TITLE_STYLES.length][0] }));
       font(u); text("Then switch", x0, y + H / 2, "left", inner / 2);
       if (c.slow.size) { // a button to try the skipped ones again, beside it
         const label = `Try ${c.slow.size} skipped again`;
@@ -480,7 +495,7 @@ class Menu {
     for (let i = 0; i < per && this.top + i < all.length; i++) {
       const p = all[this.top + i], yy = y + i * (H + gap);
       const keep = { on: p === now_, right: c.slow.has(p) ? "slow" : "", remove: this.view ? () => this.list({ op: "remove", name: this.view, preset: p }) : null };
-      listRowAt(this, g, hits, x0, yy, listW, H, gap, pad, u, pretty(p), () => this.do({ type: "preset", name: p }), keep, font, text, button, box);
+      listRowAt(this, g, hits, x0, yy, listW, H, gap, pad, u, pretty(p), () => this.do({ type: "preset", name: p }), { onFill: invert ? "on" : undefined, ...keep }, font, text, button, box);
     }
     if (paging) {
       font(u);
@@ -525,9 +540,9 @@ function drawTitle(g, w, h, now, c) {
   g.restore();
 }
 
-function listRowAt(_menu, g, hits, x0, y, rw0, H, gap, pad, u, label, act, { on = false, right = "", remove = null }, font, text, button, box) {
+function listRowAt(_menu, g, hits, x0, y, rw0, H, gap, pad, u, label, act, { on = false, right = "", remove = null, onFill = "rgba(255,255,255,.18)" }, font, text, button, box) {
   const rw = rw0 - (remove ? H + gap : 0);
-  if (on) box(x0, y, rw, H, "rgba(255,255,255,.18)");
+  if (on) box(x0, y, rw, H, onFill);
   font(u); text(label, x0 + pad / 2, y + H / 2, "left", rw - pad - (right ? u * 3 : 0));
   if (right) { font(u * 0.75, 500); text(right, x0 + rw - pad / 2, y + H / 2, "right"); }
   hits.push({ x: x0, y, w: rw, h: H, act });

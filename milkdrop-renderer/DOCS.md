@@ -119,7 +119,8 @@ Assistant `player` gets them by itself: the song playing when the channel is ope
 can send `{"type":"title","title":"Song name"}`. `titleStyle` says how it is drawn: `white` (the default, white with a
 dark edge), `invert` (the inverse of the picture under the letters, so it always stands out from the colours behind
 it), `invert-outline` (the inverse with a dark edge, which keeps it readable where the picture is mid-grey) or `off`
-(no titles). It can also be changed from the buttons in the picture: **Settings → Song title**.
+(no titles). The preset name, the buttons and the panels in the picture use the same look (white with a dark edge
+when titles are `off`). It can also be changed from the buttons in the picture: **Settings → Song title & text**.
 
 Favorites are named lists of presets, the same ones for every channel. `control` has them as `lists`, and the one this
 channel plays as `playing` (empty = all presets). `{"type":"list","op":…,"name":…}` changes them: `create` (with a

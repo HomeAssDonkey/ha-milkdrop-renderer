@@ -61,7 +61,7 @@ BOUNDARY = "milkdropframe"
 STATE_FILE = Path(os.environ.get("STATE_FILE", "/data/state.json"))
 # what render.js starts with; changeOn: "beat", "downbeat" or "clock" (don't wait for the music)
 # titleStyle: how the song title is drawn: "white", "invert" (the inverse of the picture under it), "invert-outline",
-# or "off" (not shown)
+# or "off" (not shown); the preset name and the buttons in the picture follow it (white when "off")
 TUNING = {"cycle": 30, "minFps": 0, "delayMs": 200, "changeOn": "beat", "locked": False,   # locked: keep this preset
           "titleStyle": "white"}
 LIMITS = {"cycle": (0, 3600), "minFps": (0, 60), "delayMs": (0, 10000)}
