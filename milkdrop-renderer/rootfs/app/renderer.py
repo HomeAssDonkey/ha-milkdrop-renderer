@@ -40,7 +40,8 @@ or id (`audio_device`, or from a settings page, which is remembered in
 /data/state.json and wins over the option). With none chosen, the channel picks
 (Channel.choose): the plugin while its waveforms arrive, else its Sendspin player,
 else a device; a source that is drawn stays drawn while it sends audio, and the
-plugin only takes over once its waveforms have kept coming for STEADY seconds.
+plugin only takes over once its waveforms have kept coming for STEADY seconds without a break (on a radio station
+it sends a short burst now and then, which must not take over).
 
 /control?channel=… is for settings pages (no audio): it takes the same commands
 as /audio's text messages plus {"type":"source","device":"<name>"} and sends back
@@ -93,7 +94,8 @@ PCM, WAVE, BEAT = 1, 2, 3                              # kinds of binary message
 WAVE_TAG, BEAT_TAG = 22, 17                            # the plugin's binary frames
 NO_AUDIO, STREAMING = "connected, no audio", "streaming"   # the plugin feed's state once connected
 # Choosing a channel's source (Channel.choose) and grouping its Sendspin player (Grouper)
-STEADY = float(os.environ.get("SOURCE_STEADY", "2"))   # plugin waveforms this long without a gap: it takes over
+STEADY = float(os.environ.get("SOURCE_STEADY", "5"))   # plugin waveforms this long without a break: it takes over
+RUN_GAP = 1.0                                          # a gap in a source's audio longer than this is a break
 JOIN_AFTER = float(os.environ.get("GROUP_JOIN_AFTER", "6"))      # playing, plugin silent this long: join the group
 LEAVE_AFTER = float(os.environ.get("GROUP_LEAVE_AFTER", "30"))   # plugin sending this long while joined: leave
 JOIN_RETRY = float(os.environ.get("GROUP_RETRY", "60"))          # after a failed join or leave
@@ -216,11 +218,20 @@ def sendspin_url(ma_ws_base):
 
 
 def heard(info, now=None):
-    """A source sent audio just now. `since` is when it started sending after a gap."""
+    """A source sent audio just now. `since` is when it started sending after a gap of LIVE_SECONDS, `run` when it
+    last started after any break (RUN_GAP)."""
     now = time.monotonic() if now is None else now
     if now - info["last"] >= LIVE_SECONDS:
         info["since"] = now
+    if now - info["last"] > RUN_GAP:
+        info["run"] = now
     info["last"] = now
+
+
+def steady(info, secs, now=None):
+    """The source has sent audio without a break (no gap over RUN_GAP) for secs, up to now."""
+    now = time.monotonic() if now is None else now
+    return info is not None and now - info["last"] < RUN_GAP and info["last"] - info.get("run", info["last"]) >= secs
 
 
 def live(info, now=None):
@@ -454,7 +465,7 @@ class SendspinSource:
         self.url = url
         self.dir = Path(state_dir)
         self.name = f"Milkdrop {channel.name}".strip() if channel.id != "main" else "Milkdrop"
-        self.info = {"id": "sendspin", "name": self.name, "ip": "Sendspin", "last": 0.0, "since": 0.0}
+        self.info = {"id": "sendspin", "name": self.name, "ip": "Sendspin", "last": 0.0, "since": 0.0, "run": 0.0}
         self.state = "off"
         self.client = None
         self.client_id = ""             # the Sendspin client id (its public key); not Music Assistant's player id
@@ -654,7 +665,7 @@ class Grouper:
         self.joined = joined if isinstance(joined, str) else ""
         self.restored = bool(self.joined)   # not yet seen grouped since the restart
         self.joined_at = -1e9
-        self.kicked = False             # somebody took our player out of the group: not again until the next watch
+        self.kicked = False             # somebody took our player out of the group: not again until Milkdrop is opened
         self.quiet_since = None         # since when the player plays while the plugin sends nothing
         self.retry_at = 0.0
         self.calls, self.n = {}, 0
@@ -774,6 +785,13 @@ class Grouper:
         self.ours = ours["player_id"]
         if target is None:
             return await self.set_state(f"no player called {self.c.player} in Music Assistant")
+        cid = self.c.sendspin.client_id
+        if self.ours == target["player_id"] or any(isinstance(x, dict) and x.get("protocol_id") != cid
+                                                   for x in ours.get("protocols") or []):
+            # merged with another player in Music Assistant (Settings → Players → Merge): it isn't only ours any more,
+            # so adding or removing it could move a real speaker. Never touch it.
+            return await self.set_state(f"left alone: {name} is merged with another player in Music Assistant "
+                                        f"({ours.get('name')}); undo the merge to group it")
         leader_id = target.get("synced_to") or target["player_id"]
         leader = self.players.get(leader_id) or target
         members = leader.get("group_members") or []
@@ -793,7 +811,7 @@ class Grouper:
                                         "not grouped (auto_group is off: group it by hand)")
         if self.joined:
             plugin = self.c.plugin_info
-            done = not self.c.watched() or (live(plugin, now) and now - plugin["since"] >= LEAVE_AFTER)
+            done = not self.c.watched() or steady(plugin, LEAVE_AFTER, now)
             if done and now >= self.retry_at:
                 why = "nobody watching" if not self.c.watched() else "the plugin sends audio"
                 try:
@@ -817,12 +835,13 @@ class Grouper:
         if target.get("active_group"):
             return await self.set_state(f"not grouped: {target.get('name')} plays in a group player (group by hand)")
         playing = str(leader.get("playback_state") or "") == "playing"
-        if not (self.c.watched() and playing and not live(self.c.plugin_info, now)):
+        plugin_sends = steady(self.c.plugin_info, STEADY, now)      # a short burst now and then doesn't count
+        if not (self.c.watched() and playing and not plugin_sends):
             self.quiet_since = None
-            return await self.set_state("not needed (" + ("the plugin sends audio" if live(self.c.plugin_info, now)
+            return await self.set_state("not needed (" + ("the plugin sends audio" if plugin_sends
                                         else "not playing" if self.c.watched() else "nobody watching") + ")")
         if self.kicked:
-            return await self.set_state("not grouped (taken out by someone else; waiting for the next watch)")
+            return await self.set_state("not grouped (taken out by hand; joins again when Milkdrop is next opened)")
         if self.quiet_since is None:
             self.quiet_since = now
         if now - self.quiet_since < JOIN_AFTER or now < self.retry_at:
@@ -917,7 +936,7 @@ class Channel:
         self.status = {"type": "status", "presets": [], "preset": "", "fps": 0}
         # Music Assistant's waveform of `player`: one more source to listen to
         self.plugin_info = {"id": "music-assistant", "name": self.player, "ip": "Music Assistant", "last": 0.0,
-                            "since": 0.0} if self.player else None
+                            "since": 0.0, "run": 0.0} if self.player else None
         self.feed = PluginFeed(self) if self.player else None
         self.titles = TitleFeed(self) if self.player else None
         # its own Sendspin player in Music Assistant, for what the plugin can't read (a radio station)
@@ -1004,7 +1023,7 @@ class Channel:
         infos = self.infos()
         cur = next((i for i in infos if i["id"] == self.active), None)
         p = self.plugin_info
-        if p and live(p, now) and now - p["since"] >= STEADY:
+        if p and steady(p, STEADY, now):
             pick = p
         elif cur and live(cur, now):
             pick = cur
@@ -1100,6 +1119,8 @@ class Channel:
         on = bool(self.viewers)
         if on:
             self.lit = time.monotonic()         # the black-picture clock starts with the first viewer
+            if self.grouper:
+                self.grouper.kicked = False     # opened again: taken out by hand earlier no longer holds
             self.watch_event.set()
             self.watch_event = asyncio.Event()
         else:
@@ -1356,7 +1377,7 @@ class Renderer:
         await ws.prepare(request)
         ip = request.remote or ""
         c.device_n += 1
-        info = {"id": f"{ip}#{c.device_n}", "ip": ip, "last": 0.0, "since": 0.0,
+        info = {"id": f"{ip}#{c.device_n}", "ip": ip, "last": 0.0, "since": 0.0, "run": 0.0,
                 "name": (request.query.get("name") or "").strip()[:60] or ip}
         c.sources[ws] = info
         log(f"{info['name']} connected to /audio ({c.label()})" + ("" if c.wanted(info) else ", not the device listened to"))

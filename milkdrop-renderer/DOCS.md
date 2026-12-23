@@ -51,12 +51,14 @@ each sample at that moment. It plays nothing out loud.
   **Start setup → Connect unpaired**. Its key is kept in the app's own storage, so updates and restarts keep the same
   player. (Renaming a channel makes a new one; remove the old one in Music Assistant.)
 - **Grouping is automatic** (`auto_group`, on by default): while the channel is watched, its player is playing and the
-  plugin has sent no audio for 6 seconds, the app adds its own player to that player's group (to the group's leader
+  plugin hasn't sent audio steadily for 6 seconds, the app adds its own player to that player's group (to the group's leader
   when the player is synced to another). It takes it out again when nobody has watched for 30 seconds, or when the
-  plugin has sent audio for 30 seconds (a local file). It only ever adds or removes its own player, never changes
+  plugin has sent audio for 30 seconds without a break (a local file). On a radio station the plugin sends a short
+  burst now and then; that doesn't count. It only ever adds or removes its own player, never changes
   another member, the playback or the volume, and never takes out a player it didn't add itself: if you group it by
-  hand, it stays. If you take it out by hand, it isn't added again until the channel is next opened. A player that
-  plays in a group player is left alone (group by hand).
+  hand, it stays. If you take it out by hand, it isn't added again until the channel is next opened (closing Milkdrop
+  and opening it again is enough). A player that plays in a group player is left alone (group by hand), and so is
+  Milkdrop Garage if it was merged with another player in Music Assistant.
 - With `auto_group: false` the app never groups: group the player with the speaker by hand in Music Assistant and
   leave it there.
 - If Music Assistant can't be reached or the player isn't approved yet, everything else works as before; `/status`
@@ -127,8 +129,8 @@ Each channel draws one source at a time: Music Assistant's waveform of its `play
 Sendspin player ("Milkdrop Garage", shown as "Sendspin"), or a device on `/audio` (`/audio?channel=garage` for a
 channel). With no device chosen the channel picks by itself: the plugin while its waveforms arrive, otherwise the
 Sendspin player, otherwise a device. A source that is being drawn stays drawn while it sends audio, and the plugin
-takes over only after its waveforms have kept coming for 2 seconds, so song changes and pauses don't switch back and
-forth. The log says each switch (`drawing from …`), and `/status` shows it as `source` (and `drawn` in `sources`).
+takes over only after its waveforms have kept coming for 5 seconds without a break, so song changes, pauses and the
+plugin's short bursts on a radio station don't switch back and forth. The log says each switch (`drawing from …`), and `/status` shows it as `source` (and `drawn` in `sources`).
 
 Devices that aren't chosen are told to stop sending, and their commands are ignored. A device is known by the name it
 gives (`/audio?name=player-1`, or a `{"type":"hello","name":"player-1"}` message), or by its address if it gives none.
