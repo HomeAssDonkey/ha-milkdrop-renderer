@@ -2,6 +2,12 @@
 
 Newest first.
 
+## Unreleased
+
+- **Home Assistant now shows this changelog.** It only reads a `CHANGELOG.md` inside the app's own folder, so the file
+  moved from the top of the repo to `milkdrop-renderer/`. The app itself has not changed.
+  After merging: in Home Assistant, **App store → ⋮ → Check for updates**. There is no update to install.
+
 ## 0.8.0
 
 - **Radio stations now move the picture, with no Odroid in between.** Music Assistant's MilkDrop Visualizer plugin
