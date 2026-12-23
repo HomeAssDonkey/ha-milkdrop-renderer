@@ -51,19 +51,32 @@ async def test_choice():
     R.heard(s, t)
     await c.choose(t)
     assert c.active == "sendspin" and c.drawing(s) and not c.drawing(p)
-    # a local file: the plugin's waveforms start; it takes over only once they kept coming for STEADY seconds
-    for dt in (0.5, 1.0, 1.5):
-        R.heard(p, t + dt)
-        R.heard(s, t + dt)
-        await c.choose(t + dt)
-        assert c.active == "sendspin", dt
-    R.heard(p, t + R.STEADY + 0.6)
-    R.heard(s, t + R.STEADY + 0.6)
-    await c.choose(t + R.STEADY + 0.6)
+    async def feed(t0, secs, *infos):
+        """Each source sends audio every 0.25 s from t0 for secs; the channel chooses after each."""
+        k = 0
+        while k * 0.25 <= secs:
+            for i in infos:
+                R.heard(i, t0 + k * 0.25)
+            await c.choose(t0 + k * 0.25)
+            k += 1
+        return t0 + (k - 1) * 0.25
+    # radio, as seen live on Q95: the plugin sends a burst of ~1.5 s now and then; it must not take over
+    tb = t
+    for _ in range(3):
+        tb = await feed(tb + 0.25, 1.5, p, s)
+        assert c.active == "sendspin", "a burst took over"
+        tb = await feed(tb + 0.25, 20, s)
+        assert c.active == "sendspin"
+    print("radio: the plugin's short bursts don't take over from the Sendspin player")
+    # a local file: the plugin's waveforms keep coming; it takes over once they came STEADY seconds without a break
+    t = tb + 1
+    await feed(t, R.STEADY - 0.5, p, s)
+    assert c.active == "sendspin"
+    await feed(t + R.STEADY - 0.25, 0.75, p, s)
     assert c.active == "music-assistant"
     print(f"radio → the Sendspin player; a local file → the plugin, after {R.STEADY:g} s of waveforms")
     # a song change: the plugin pauses for under LIVE_SECONDS while Sendspin goes on: no switch
-    t2 = t + R.STEADY + 0.6
+    t2 = t + R.STEADY + 0.5
     for dt in (0.5, 1.5, 2.5):
         R.heard(s, t2 + dt)
         await c.choose(t2 + dt)
@@ -352,6 +365,12 @@ async def test_grouping(ma):
         await asyncio.sleep(R.JOIN_AFTER + 0.8)
         assert len(ma.calls) == 1, ma.calls
         print("taken out by hand: left out:", g.state)
+        c.viewers.clear()                                     # Milkdrop closed and opened again (the screen
+        await c.viewers_changed()                             # reconnecting counts too): joins again
+        c.viewers.add("v2")
+        await c.viewers_changed()
+        await wait_for(lambda: len(ma.calls) == 2, "a join after opening again")
+        print("opened again: joins again")
     finally:
         task.cancel()
 
@@ -403,6 +422,42 @@ async def test_grouping(ma):
         assert ma.players["leader"]["group_members"] == ["leader", "garage-radio", "up-ours"]
         only_ours()
         print("player synced to Kitchen: joined Kitchen's group, nobody else moved")
+    finally:
+        task.cancel()
+
+    # radio's short plugin bursts while grouped: it stays grouped
+    ma.reset()
+    r, c = setup()
+    g = c.grouper
+    c.viewers.add("v")
+    task = asyncio.create_task(g.run())
+    try:
+        await wait_for(lambda: g.joined, "a join")
+        for _ in range(3):
+            end = time.monotonic() + 0.6                      # a burst shorter than LEAVE_AFTER
+            while time.monotonic() < end:
+                R.heard(c.plugin_info)
+                await asyncio.sleep(0.1)
+            await asyncio.sleep(1.2)                          # then a break
+        assert len(ma.calls) == 1 and g.joined, ma.calls
+        print("radio's short plugin bursts: stays grouped")
+    finally:
+        task.cancel()
+
+    # merged with another player in Music Assistant: never touched
+    ma.reset()
+    ma.players["garage-radio"]["protocols"] = [{"protocol_id": "CLIENT-ID", "domain": "sendspin"},
+                                               {"protocol_id": "alexa-1", "domain": "alexa"}]
+    del ma.players["up-ours"]
+    r, c = setup()
+    g = c.grouper
+    c.viewers.add("v")
+    task = asyncio.create_task(g.run())
+    try:
+        await wait_for(lambda: "merged" in g.state, "merge noticed")
+        await asyncio.sleep(R.JOIN_AFTER + 0.5)
+        assert not ma.calls, ma.calls
+        print("merged into GarageRadio:", g.state)
     finally:
         task.cancel()
 

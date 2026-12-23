@@ -2,6 +2,21 @@
 
 Newest first.
 
+## 0.8.1
+
+- **The picture no longer flips between sources on the radio.** On a radio station Music Assistant's plugin sends a
+  short burst of waveforms about once a minute. Each burst took over from the Sendspin player for a few seconds, then
+  it switched back. Now the plugin only takes over after 5 seconds of waveforms without a break, and only steady
+  waveforms (30 s of them) make the Sendspin player leave the group.
+- **Taken out of the group by hand, it joins again when Milkdrop is next opened.** It used to wait until nobody had
+  watched for 30 seconds, which a screen that reconnects never reaches. Closing Milkdrop and opening it again is now
+  enough.
+- **A merged player is left alone.** If Milkdrop Garage is merged with another player in Music Assistant (Settings →
+  Players → Merge), the app no longer groups it, since that player is a real speaker too; `/status` says so.
+- A test (`test_sendspin.py`) could fail now and then on its own timing; fixed.
+- After merging: update the app. If Milkdrop Garage is grouped with GarageRadio by hand now, it stays that way; to let
+  the app handle it, take it out once and close and reopen Milkdrop.
+
 ## Unreleased
 
 - **Home Assistant now shows this changelog.** It only reads a `CHANGELOG.md` inside the app's own folder, so the file
