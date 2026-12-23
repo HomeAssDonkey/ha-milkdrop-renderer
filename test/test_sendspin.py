@@ -139,7 +139,7 @@ async def test_sendspin_audio():
     ss.on_chunk(now, b"x" * 100, fmt(bits=24))               # not 16-bit: ignored
     assert len(ss.buf) == 1 and R.live(ss.info)
     assert ss.read() == (b"", 0)                             # not due yet
-    await asyncio.sleep(0.5 - R.SENDSPIN_LEAD_US / 1e6 + 0.05)
+    await asyncio.sleep(0.5 - r.lead_us / 1e6 + 0.05)
     pcm, rate = ss.read()
     assert rate == 48000 and 0 < len(pcm) // 2 < 4800, len(pcm)
     assert set(struct.unpack(f"<{len(pcm) // 2}h", pcm)) == {2000}, "mono = the average of left and right"
@@ -148,7 +148,16 @@ async def test_sendspin_audio():
     await asyncio.sleep(0.15)
     ss.skip()
     assert not ss.buf
-    print(f"Sendspin samples released {R.SENDSPIN_LEAD_US // 1000} ms before they are heard, as mono 16-bit")
+    print(f"Sendspin samples released {r.lead_us // 1000} ms before they are heard, as mono 16-bit")
+    # picture_lead_ms: the option, kept to 0…1000; the plugin's frames follow it too
+    for v, want in ((250, 250_000), (-5, 0), (5000, 1_000_000), ("x", 100_000), (None, 100_000)):
+        assert R.picture_lead_us({} if v is None else {"picture_lead_ms": v}) == want, (v, want)
+    r2 = make({"picture_lead_ms": 300})
+    c2 = r2.by_id["garage"]
+    assert r2.lead_us == 300_000 and c2.feed.due(1_000_000) == 700_000, c2.feed.due(1_000_000)
+    c2.sendspin.client = FakeClient()
+    assert abs(c2.sendspin.due_us() - c2.sendspin.client.now_us() - 300_000) < 1000
+    print("picture_lead_ms moves both the Sendspin samples and the plugin's waveforms")
     # a seek clears what comes after it
     ss.on_chunk(now + 9_000_000, chunk, fmt())
     ss.on_chunk(now + 9_100_000, chunk, fmt())
@@ -156,6 +165,23 @@ async def test_sendspin_audio():
     assert len(ss.buf) == 1
     ss.on_end(["player"])
     assert not ss.buf
+
+    # Music Assistant may keep ~20 s queued ahead (what we said we can hold), in small chunks: all kept, read as they
+    # come due, nothing dropped
+    now = ss.client.now_us()
+    small = struct.pack("<hh", 500, 500) * 1200             # 25 ms of stereo at 48 kHz
+    for i in range(800):                                    # 20 s
+        ss.on_chunk(now + 5_000_000 + 200_000 + i * 25_000, small, fmt())
+    d = ss.diagnostics()
+    assert d["chunks"] == 800 and d["dropped"] == 0, d
+    assert 0 < d["first_due_s"] < 0.3 and 19 < d["last_due_s"] < 21, d
+    await asyncio.sleep(0.35)
+    pcm, rate = ss.read()
+    assert pcm and rate == 48000 and set(struct.unpack(f"<{len(pcm) // 2}h", pcm)) == {500}, len(pcm)
+    assert ss.bytes == sum(len(x[3]) for x in ss.buf)
+    ss.on_end(None)
+    assert ss.bytes == 0 and not ss.buf
+    print("20 s queued ahead in small chunks: kept, and read as it comes due")
 
     # the pump: PCM reaches the page only while Sendspin is the source drawn, never with the plugin's waveforms
     page = r.page = Page()
@@ -170,6 +196,8 @@ async def test_sendspin_audio():
         kinds = {b[1] for b in page.got}
         assert kinds == {R.PCM} and all(b[0] == c.idx for b in page.got), kinds
         assert struct.unpack_from("<I", page.got[0], 2)[0] == 48000
+        d = ss.diagnostics()
+        assert d["sent_per_s"] > 0 and d["peak"] == 2000, d
         # now the plugin is drawn: its waveforms go to the page, Sendspin's PCM doesn't
         c.active = "music-assistant"
         await asyncio.sleep(0.1)

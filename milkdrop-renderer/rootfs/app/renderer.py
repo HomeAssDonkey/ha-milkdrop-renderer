@@ -100,9 +100,11 @@ JOIN_AFTER = float(os.environ.get("GROUP_JOIN_AFTER", "6"))      # playing, plug
 LEAVE_AFTER = float(os.environ.get("GROUP_LEAVE_AFTER", "30"))   # plugin sending this long while joined: leave
 JOIN_RETRY = float(os.environ.get("GROUP_RETRY", "60"))          # after a failed join or leave
 SENDSPIN_PORT = 8927                                   # Music Assistant's Sendspin server
-# The picture reaches the screen ~0.1 s after it is drawn: Sendspin audio is drawn that much before it is heard
-# (the same lead the Odroid's feed used)
-SENDSPIN_LEAD_US = int(float(os.environ.get("SENDSPIN_LEAD_MS", "100")) * 1000)
+# The picture reaches the screen ~0.1 s after it is drawn: audio from Music Assistant (the plugin's waveforms and the
+# Sendspin player's samples) is drawn that much before it is heard. The `picture_lead_ms` option (Renderer.lead_us);
+# 100 is the lead the Odroid's feed used.
+PICTURE_LEAD_MS = 100
+MAX_PICTURE_LEAD_MS = 1000
 SENDSPIN_FPS = 30                                      # PCM messages to the page per second
 
 
@@ -114,12 +116,20 @@ def options():
     """App options from Home Assistant (/data/options.json), or defaults."""
     opts = {"width": 640, "height": 400, "fps": 30, "jpeg_quality": 80, "gpu": True, "audio_device": "",
             "music_assistant": "",
-            "music_assistant_token": "", "auto_group": True, "channels": []}
+            "music_assistant_token": "", "auto_group": True, "picture_lead_ms": PICTURE_LEAD_MS, "channels": []}
     try:
         opts.update(json.loads(Path(os.environ.get("OPTIONS_FILE", "/data/options.json")).read_text()))
     except (OSError, ValueError):
         pass
     return opts
+
+
+def picture_lead_us(opts):
+    """The `picture_lead_ms` option in µs, kept to 0…MAX_PICTURE_LEAD_MS (the default when missing or not a number)."""
+    v = opts.get("picture_lead_ms", PICTURE_LEAD_MS)
+    if not isinstance(v, (int, float)) or isinstance(v, bool) or v != v:
+        v = PICTURE_LEAD_MS
+    return int(min(max(v, 0), MAX_PICTURE_LEAD_MS) * 1000)
 
 
 def load_state():
@@ -335,8 +345,9 @@ class PluginFeed:
             await self.c.control_changed()
 
     def due(self, ts):
-        """When a frame stamped with Music Assistant's time is heard, on our clock, plus the delay setting."""
-        return ts - self.offset_us + int(float(self.c.tuning()["delayMs"]) * 1000)
+        """When a frame stamped with Music Assistant's time is to be drawn, on our clock: when it is heard, less the
+        picture's lag, plus the delay setting."""
+        return ts - self.offset_us - self.c.r.lead_us + int(float(self.c.tuning()["delayMs"]) * 1000)
 
     async def run(self):
         """Keep the feed while the channel is watched (and a little longer), retrying when it drops."""
@@ -458,7 +469,10 @@ class SendspinSource:
     as PCM at that moment (less the picture's lag). Its key and pairing are kept in /data/sendspin/<channel>/, so an
     update or restart is the same player and needs no new approval. Nothing else depends on it: when aiosendspin is
     missing or Music Assistant can't be reached, it only says so in its state."""
-    MAX_CHUNKS = 600                    # chunks are ≤150 ms: about a minute
+    # What it tells Music Assistant it can hold (about 20 s at 48 kHz stereo). The buffer holds more than that, so it
+    # never has to drop chunks that are still to come due; `dropped` in /status counts any it had to.
+    BUFFER_CAPACITY = 4_000_000
+    MAX_BYTES = 4 * BUFFER_CAPACITY
 
     def __init__(self, channel, url, state_dir):
         self.c = channel
@@ -471,6 +485,9 @@ class SendspinSource:
         self.client_id = ""             # the Sendspin client id (its public key); not Music Assistant's player id
         self.allowed = None             # Music Assistant lets it play (None: can't tell)
         self.buf = collections.deque()  # [server_ts_us, rate, channels, bytes]
+        self.bytes = 0                  # in buf
+        self.dropped = 0                # chunks dropped because the buffer was full (should stay 0)
+        self.sent = collections.deque() # (time, peak) of each PCM message to the page in the last 2 s
 
     async def set_state(self, s):
         if s != self.state:
@@ -485,8 +502,10 @@ class SendspinSource:
             if getattr(fmt.codec, "value", fmt.codec) != "pcm" or pcm.bit_depth != 16:
                 return
             self.buf.append([ts, pcm.sample_rate, pcm.channels, data])
-            while len(self.buf) > self.MAX_CHUNKS:
-                self.buf.popleft()
+            self.bytes += len(data)
+            while self.bytes > self.MAX_BYTES and len(self.buf) > 1:
+                self.bytes -= len(self.buf.popleft()[3])
+                self.dropped += 1
             heard(self.info)
         except Exception as err:          # noqa: BLE001
             log(f"{self.c.label()}: Sendspin: bad audio chunk ignored ({err})")
@@ -496,16 +515,38 @@ class SendspinSource:
         if p.roles is not None and "player" not in p.roles:
             return
         if p.from_timestamp is None:
-            self.buf.clear()
+            self.clear()
         else:
             self.buf = collections.deque(x for x in self.buf if x[0] < p.from_timestamp)
+            self.bytes = sum(len(x[3]) for x in self.buf)
 
     def on_end(self, roles):
         if roles is None or "player" in roles:
-            self.buf.clear()
+            self.clear()
+
+    def clear(self):
+        self.buf.clear()
+        self.bytes = 0
+
+    def diagnostics(self):
+        """For /status: whether the audio really reaches the picture."""
+        c, now = self.client, time.monotonic()
+        while self.sent and now - self.sent[0][0] > 2:
+            self.sent.popleft()
+        d = {"chunks": len(self.buf), "bytes": self.bytes, "dropped": self.dropped,
+             "sent_per_s": round(len(self.sent) / 2, 1), "peak": max((x[1] for x in self.sent), default=0)}
+        if c is not None:
+            with contextlib.suppress(Exception):
+                d["synced"] = bool(c.is_time_synchronized())
+            if self.buf:
+                with contextlib.suppress(Exception):
+                    due = self.due_us()
+                    d["first_due_s"] = round((c.compute_play_time(self.buf[0][0]) - due) / 1e6, 2)
+                    d["last_due_s"] = round((c.compute_play_time(self.buf[-1][0]) - due) / 1e6, 2)
+        return d
 
     def due_us(self):
-        return self.client.now_us() + SENDSPIN_LEAD_US
+        return self.client.now_us() + self.c.r.lead_us
 
     def read(self):
         """The samples whose moment has come, as (mono int16 bytes, rate)."""
@@ -528,7 +569,9 @@ class SendspinSource:
             rate = r
             if n < frames:              # keep the rest of this chunk for later
                 self.buf[0] = [ts + n * 1_000_000 // r, r, ch, data[n * fb:]]
+                self.bytes -= n * fb
                 break
+            self.bytes -= len(data)
             self.buf.popleft()
         return b"".join(out), rate
 
@@ -539,7 +582,7 @@ class SendspinSource:
             return
         due = self.due_us()
         while self.buf and c.compute_play_time(self.buf[0][0]) <= due:
-            self.buf.popleft()
+            self.bytes -= len(self.buf.popleft()[3])
 
     async def pump(self):
         """Hand the page what is due, ~30 times a second, while the channel is watched and draws this player."""
@@ -550,6 +593,11 @@ class SendspinSource:
                 continue
             pcm, rate = self.read()
             if pcm and rate:
+                a = array("h")
+                a.frombytes(pcm[:len(pcm) // 2 * 2])
+                if sys.byteorder != "little":
+                    a.byteswap()
+                self.sent.append((time.monotonic(), max((abs(x) for x in a[::16]), default=0)))
                 await self.c.to_page_bytes(PCM, struct.pack("<I", rate) + pcm)
 
     def identity(self):
@@ -584,7 +632,7 @@ class SendspinSource:
             pairing_store=store,
             device_info=DeviceInfo(product_name="Milkdrop renderer", manufacturer="ha-milkdrop-renderer",
                                    software_version="milkdrop-renderer"),
-            player_support=ClientHelloPlayerSupport(supported_formats=formats, buffer_capacity=4_000_000),
+            player_support=ClientHelloPlayerSupport(supported_formats=formats, buffer_capacity=self.BUFFER_CAPACITY),
         )
         # Lets Music Assistant offer its one-time approval for this player (Start setup → Connect unpaired)
         await client.set_unpaired_access(enabled=True)
@@ -620,7 +668,7 @@ class SendspinSource:
                     await self.set_state(f"can't reach Music Assistant's Sendspin server ({type(err).__name__}: {err})")
                 finally:
                     remove()
-                    self.buf.clear()
+                    self.clear()
                     self.allowed = None
                     with contextlib.suppress(Exception):
                         await self.client.disconnect()
@@ -1055,6 +1103,7 @@ class Channel:
                 "source": None if d is None else {"id": d["id"], "name": d["name"], "ip": d["ip"], "live": live(d)},
                 "sendspin": None if not self.sendspin else {
                     "name": self.sendspin.name, "state": self.sendspin.state, "client_id": self.sendspin.client_id,
+                    "audio": self.sendspin.diagnostics(),
                     "player_id": self.grouper.ours or None, "group": self.grouper.state,
                     "auto_group": self.grouper.auto}}
 
@@ -1141,6 +1190,7 @@ class Renderer:
         self.meant = False          # the page is going away because the app said so: no preset is to blame
         self.closing = False        # the app is shutting down
         self.later = set()          # tasks started from the page's socket
+        self.lead_us = picture_lead_us(opts)
         ma = str(opts.get("music_assistant") or "").strip()
         token = str(opts.get("music_assistant_token") or "").strip()
         self.ma = MusicAssistant(ma, token) if ma and token else None
@@ -1499,7 +1549,7 @@ class Renderer:
         return web.json_response({**c.status, "gl": self.gl, "viewers": len(c.viewers), "devices": len(c.sources),
                                   "page": self.page is not None, "device": c.device, "sources": cs["sources"],
                                   "channel": c.id, "player": cs["player"], "source": cs["source"],
-                                  "sendspin": cs["sendspin"],
+                                  "sendspin": cs["sendspin"], "picture_lead_ms": self.lead_us // 1000,
                                   "channels": [{"id": x.id, "name": x.name, "viewers": len(x.viewers),
                                                 "player": x.player or None,
                                                 "feed": x.feed.state if x.feed else None,
@@ -1577,7 +1627,8 @@ def main():
     app.on_shutdown.append(r.shutting_down)
     app.on_cleanup.append(r.stop)
     names = ", ".join((c.name or c.id) + (f" ← {c.player}" if c.player else "") for c in r.channels)
-    log(f"Milkdrop renderer on port {PORT}: {opts['width']}×{opts['height']} at up to {opts['fps']} fps; channels: {names}")
+    log(f"Milkdrop renderer on port {PORT}: {opts['width']}×{opts['height']} at up to {opts['fps']} fps; channels: {names}; "
+        f"audio from Music Assistant drawn {r.lead_us // 1000} ms before it is heard (picture_lead_ms)")
     web.run_app(app, host=os.environ.get("MILKDROP_HOST", "0.0.0.0"), port=PORT, print=None, access_log=None)
 
 

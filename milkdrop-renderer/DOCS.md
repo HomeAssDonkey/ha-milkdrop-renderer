@@ -82,6 +82,7 @@ The app looks for Music Assistant's Sendspin server on the same host as `music_a
 | `gpu` | true | Draw on the GPU (Intel/AMD through `/dev/dri`, Vulkan). Off = software (SwiftShader) only |
 | `music_assistant` | *(empty)* | Your Music Assistant server: `192.0.2.5`, `192.0.2.5:8095` or `http://…` |
 | `music_assistant_token` | *(empty)* | A long-lived Music Assistant token |
+| `picture_lead_ms` | 100 | How much earlier than it is heard audio from Music Assistant (the plugin's and the Sendspin player's) is drawn, to make up for the picture reaching the screen later (0–1000). Raise it if the picture moves after the beat, lower it if before. The `delayMs` setting can only make the picture later |
 | `auto_group` | true | Group each channel's Sendspin player with its speaker by itself when the plugin sends no audio (radio). Off = group it by hand |
 | `channels` | *(none)* | A visualizer per speaker: `name`, `player` (a Music Assistant player, by name or id), and optionally `audio_device`. None = one visualizer, as before |
 | `player` | *(empty)* | Without channels: the Music Assistant player to visualize |
@@ -103,7 +104,11 @@ opening it again, or restarting the app, comes back to the same preset.
 `/status?channel=garage` also shows the audio: `player.state` is the plugin feed (`connected, no audio` until
 waveforms really arrive, then `streaming`), `source` the source being drawn, and `sendspin` the channel's Sendspin
 player: its `state` (`waiting for approval…`, `approved, no audio`, `receiving audio`, …), its Sendspin `client_id`
-and Music Assistant `player_id` (they differ), and `group`, what grouping is doing.
+and Music Assistant `player_id` (they differ), `group`, what grouping is doing, and `audio`, whether its audio
+really reaches the picture: `sent_per_s` (about 30 while it is drawn), `peak` (the loudest sample sent in the last
+2 s, 0–32767; 0 means silence), `chunks` and `bytes` waiting, `first_due_s` and `last_due_s` (how soon the first and
+last of them are drawn), `dropped` (chunks it had no room for; should stay 0) and `synced` (its clock is synced to
+Music Assistant's).
 
 `/status` shows how the picture is really doing: `fps` is pictures sent a second, `drawFps` pictures drawn,
 `dropped` drawn ones skipped in the last 2 seconds (the last JPEG was still being made) and `encodeMs` the average
@@ -122,7 +127,11 @@ Presets change on a beat when Music Assistant knows the track's beats (it works 
 for anything else, such as live radio, the app listens for a strong beat itself. `changeOn` chooses: `beat`,
 `downbeat` (the first beat of a bar; a heard beat counts too, as that can't tell the bars) or `clock` (don't wait).
 `cycle` is the least time between two presets, and 0 never changes them. A channel fed by Music Assistant starts with an audio delay of 0, because its
-frames already come timed to the sound; if a speaker reports its position late (some do), raise it.
+frames already come timed to the sound. Audio from Music Assistant (the plugin's and the Sendspin player's) is drawn
+`picture_lead_ms` (0.1 s) before it is heard, because the picture reaches the screen about that much later. To tune it,
+play something with a clear beat, show a preset that reacts sharply (such as "Zylot - Paint Spill (Music Reactive
+Paint Mix)", black when there's no sound), and change the option until the picture lands on the beat. If a speaker reports its
+position late (some do), raise the delay.
 
 ## Which source it hears
 
