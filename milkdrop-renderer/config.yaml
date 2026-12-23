@@ -1,5 +1,5 @@
 name: Milkdrop renderer
-version: "0.7.4"
+version: "0.8.0"
 slug: milkdrop_renderer
 description: >-
   Draws the Milkdrop visualizer on this machine's GPU and streams it to a
@@ -27,6 +27,7 @@ options:
   audio_device: ""
   music_assistant: ""
   music_assistant_token: ""
+  auto_group: true
   player: ""
   channels: []
 schema:
@@ -38,6 +39,7 @@ schema:
   audio_device: str?
   music_assistant: str?
   music_assistant_token: password?
+  auto_group: bool
   player: str?
   channels:
     - name: str

@@ -2,7 +2,32 @@
 
 Newest first.
 
-## Unreleased
+## 0.8.0
+
+- **Radio stations now move the picture, with no Odroid in between.** Music Assistant's MilkDrop Visualizer plugin
+  connects but sends no audio for a radio station (most likely because radio uses a rolling buffer the plugin finds empty; not proven). So each channel with a
+  `player` now has its own silent Sendspin player in Music Assistant, **Milkdrop *channel*** (e.g. "Milkdrop Garage").
+  Once it is in the speaker's group, Music Assistant sends it the same audio, timed to when it is heard, and the app
+  draws that. This is what the Odroid's "Milkdrop odroid-c2-07bc" feed did from outside; it can be turned off once
+  this works.
+- **It groups itself** (new option `auto_group`, on by default): while the channel is watched, its player plays and
+  the plugin has sent nothing for 6 seconds, the app adds its own player to that player's group, and takes it out
+  again when nobody has watched for 30 seconds or the plugin has sent audio for 30 seconds. It only ever adds or
+  removes its own player, and never one you grouped by hand. With `auto_group: false` it never groups; group it by
+  hand.
+- **One source at a time.** A channel used to draw every source that sent audio at once when no device was chosen.
+  Now it picks one: the plugin while its waveforms arrive, otherwise the Sendspin player, otherwise a device, and it
+  doesn't switch back and forth at song changes or pauses. Choosing a device by hand works as before.
+- **The plugin's status tells the truth.** It said "streaming" as soon as Music Assistant started a stream, even when
+  no audio ever came (that hid the radio problem). It now says "connected, no audio" until waveforms arrive.
+  `/status` and the log also say which source is being drawn and what the Sendspin player and grouping are doing.
+- The app now runs from its own Python environment with pinned packages (`requirements.txt`; aiosendspin 14.0.0, the
+  same as Music Assistant 2.11.1).
+- **Claude's rules now come from one place.** The pull request rules that were repeated in `CLAUDE.md` now live in `HomeAssDonkey/claude-repo-template` and are copied into this repo's `.claude/` folder automatically; `CLAUDE.md` just points to `.claude/shared-rules.md`. New with it: a push guard (`.claude/hooks/guard-push`) that stops Claude from pushing to `main`, force-pushing or deleting branches, and short rules on making new repos from the template and on line endings. Nothing in the project itself changed.
+  Later rule changes arrive on `main` as commits named "Sync shared Claude rules"; they need no review here.
+- After merging: update the app in Home Assistant. Then in Music Assistant open **Settings → Players → Milkdrop Garage
+  → Start setup → Connect unpaired** to approve the new player (once). Nothing else: the app groups it when it is
+  needed. To keep the Odroid's feed out of the way while testing, ungroup "Milkdrop odroid-c2-07bc" from GarageRadio.
 
 - **Claude's rules now come from one place.** The pull request rules that were repeated in `CLAUDE.md` now live in `HomeAssDonkey/claude-repo-template` and are copied into this repo's `.claude/` folder automatically; `CLAUDE.md` just points to `.claude/shared-rules.md`. New with it: a push guard (`.claude/hooks/guard-push`) that stops Claude from pushing to `main`, force-pushing or deleting branches, and short rules on making new repos from the template and on line endings. Nothing in the project itself changed.
   After merging: nothing. Later rule changes arrive on `main` as commits named "Sync shared Claude rules"; they need no review here.

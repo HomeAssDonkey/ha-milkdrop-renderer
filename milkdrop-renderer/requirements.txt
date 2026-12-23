@@ -1,0 +1,22 @@
+# Python packages for renderer.py, installed into /opt/venv by the Dockerfile. All pinned, so a rebuild gets
+# the same code. aiosendspin is pinned to Music Assistant's own version (aiosendspin[server]==… in its
+# requirements_all.txt): Music Assistant 2.11.1 → 14.0.0. Every one has wheels for Python 3.13 on amd64 and aarch64.
+aiosendspin==14.0.0
+aiohttp==3.14.5
+aiohappyeyeballs==2.7.1
+aiosignal==1.4.0
+attrs==26.1.0
+cffi==2.1.1
+cpace==0.1.0
+cryptography==51.0.1
+frozenlist==1.8.0
+idna==3.22
+ifaddr==0.2.0
+mashumaro==3.23
+multidict==7.3.0
+noiseprotocol==0.3.1
+propcache==0.5.4
+pycparser==3.12
+typing_extensions==4.16.0
+yarl==1.25.1
+zeroconf==0.154.1

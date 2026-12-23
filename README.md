@@ -15,12 +15,14 @@ python3 test/test_audio_device.py    # needs python3-aiohttp; starts renderer.py
 python3 test/test_plugin_feed.py     # channels fed by a stand-in Music Assistant plugin
 python3 test/test_crash_blame.py     # a preset that crashes or freezes the page is skipped and not resumed
 python3 test/test_titles.py          # song titles from a stand-in Music Assistant
+python3 test/test_sendspin.py        # source choice, Sendspin audio timing, grouping in a stand-in Music Assistant
 FALSY_WS=1 python3 test/test_audio_device.py   # the same, with older aiohttp's behaviour
 ```
 
 ## Testing it off Home Assistant
 
-`renderer.py` runs anywhere with Python, aiohttp and Chromium/Chrome:
+`renderer.py` runs anywhere with Python, aiohttp and Chromium/Chrome (and `aiosendspin`, from
+`milkdrop-renderer/requirements.txt`, for the channels' Sendspin players; without it they only say they're off):
 
 ```bash
 CHROMIUM_BIN=/path/to/chrome CHROMIUM_PROFILE=/tmp/md OPTIONS_FILE=opts.json \

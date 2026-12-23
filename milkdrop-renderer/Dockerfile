@@ -5,7 +5,7 @@ FROM $BUILD_FROM
 # Vulkan drivers, or on the CPU with SwiftShader when that fails; aiohttp
 # serves the page, takes the audio devices' audio and streams the frames.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends chromium python3-aiohttp fonts-dejavu-core ca-certificates curl \
+    && apt-get install -y --no-install-recommends chromium python3 python3-venv fonts-dejavu-core ca-certificates curl \
         mesa-vulkan-drivers libvulkan1 libgl1-mesa-dri libegl1 \
     && rm -rf /var/lib/apt/lists/*
 
@@ -22,5 +22,11 @@ RUN mkdir -p /app/www \
     && echo "${BUTTERCHURN_SHA256}  /app/www/butterchurn.min.js" | sha256sum -c - \
     && echo "${BC_PRESETS_SHA256}  /app/www/butterchurnPresets.min.js" | sha256sum -c -
 
+# aiohttp, and aiosendspin for the channels' Sendspin players, pinned (requirements.txt); wheels only, nothing built
+COPY requirements.txt /tmp/requirements.txt
+RUN python3 -m venv /opt/venv \
+    && /opt/venv/bin/pip install --no-cache-dir --only-binary=:all: -r /tmp/requirements.txt \
+    && rm /tmp/requirements.txt
+
 COPY rootfs /
-CMD ["python3", "-u", "/app/renderer.py"]
+CMD ["/opt/venv/bin/python", "-u", "/app/renderer.py"]
