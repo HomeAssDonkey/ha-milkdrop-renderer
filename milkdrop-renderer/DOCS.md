@@ -82,6 +82,7 @@ The app looks for Music Assistant's Sendspin server on the same host as `music_a
 | `gpu` | true | Draw on the GPU (Intel/AMD through `/dev/dri`, Vulkan). Off = software (SwiftShader) only |
 | `music_assistant` | *(empty)* | Your Music Assistant server: `192.0.2.5`, `192.0.2.5:8095` or `http://…` |
 | `music_assistant_token` | *(empty)* | A long-lived Music Assistant token |
+| `picture_lead_ms` | 100 | How much earlier than it is heard audio from Music Assistant (the plugin's and the Sendspin player's) is drawn, to make up for the picture reaching the screen later (0–1000). Raise it if the picture moves after the beat, lower it if before. The `delayMs` setting can only make the picture later |
 | `auto_group` | true | Group each channel's Sendspin player with its speaker by itself when the plugin sends no audio (radio). Off = group it by hand |
 | `channels` | *(none)* | A visualizer per speaker: `name`, `player` (a Music Assistant player, by name or id), and optionally `audio_device`. None = one visualizer, as before |
 | `player` | *(empty)* | Without channels: the Music Assistant player to visualize |
@@ -127,7 +128,9 @@ for anything else, such as live radio, the app listens for a strong beat itself.
 `downbeat` (the first beat of a bar; a heard beat counts too, as that can't tell the bars) or `clock` (don't wait).
 `cycle` is the least time between two presets, and 0 never changes them. A channel fed by Music Assistant starts with an audio delay of 0, because its
 frames already come timed to the sound. Audio from Music Assistant (the plugin's and the Sendspin player's) is drawn
-0.1 s before it is heard, because the picture reaches the screen about that much later. If a speaker reports its
+`picture_lead_ms` (0.1 s) before it is heard, because the picture reaches the screen about that much later. To tune it,
+play something with a clear beat, show a preset that reacts sharply (such as "Zylot - Paint Spill (Music Reactive
+Paint Mix)", black when there's no sound), and change the option until the picture lands on the beat. If a speaker reports its
 position late (some do), raise the delay.
 
 ## Which source it hears

@@ -139,7 +139,7 @@ async def test_sendspin_audio():
     ss.on_chunk(now, b"x" * 100, fmt(bits=24))               # not 16-bit: ignored
     assert len(ss.buf) == 1 and R.live(ss.info)
     assert ss.read() == (b"", 0)                             # not due yet
-    await asyncio.sleep(0.5 - R.PICTURE_LEAD_US / 1e6 + 0.05)
+    await asyncio.sleep(0.5 - r.lead_us / 1e6 + 0.05)
     pcm, rate = ss.read()
     assert rate == 48000 and 0 < len(pcm) // 2 < 4800, len(pcm)
     assert set(struct.unpack(f"<{len(pcm) // 2}h", pcm)) == {2000}, "mono = the average of left and right"
@@ -148,7 +148,16 @@ async def test_sendspin_audio():
     await asyncio.sleep(0.15)
     ss.skip()
     assert not ss.buf
-    print(f"Sendspin samples released {R.PICTURE_LEAD_US // 1000} ms before they are heard, as mono 16-bit")
+    print(f"Sendspin samples released {r.lead_us // 1000} ms before they are heard, as mono 16-bit")
+    # picture_lead_ms: the option, kept to 0…1000; the plugin's frames follow it too
+    for v, want in ((250, 250_000), (-5, 0), (5000, 1_000_000), ("x", 100_000), (None, 100_000)):
+        assert R.picture_lead_us({} if v is None else {"picture_lead_ms": v}) == want, (v, want)
+    r2 = make({"picture_lead_ms": 300})
+    c2 = r2.by_id["garage"]
+    assert r2.lead_us == 300_000 and c2.feed.due(1_000_000) == 700_000, c2.feed.due(1_000_000)
+    c2.sendspin.client = FakeClient()
+    assert abs(c2.sendspin.due_us() - c2.sendspin.client.now_us() - 300_000) < 1000
+    print("picture_lead_ms moves both the Sendspin samples and the plugin's waveforms")
     # a seek clears what comes after it
     ss.on_chunk(now + 9_000_000, chunk, fmt())
     ss.on_chunk(now + 9_100_000, chunk, fmt())

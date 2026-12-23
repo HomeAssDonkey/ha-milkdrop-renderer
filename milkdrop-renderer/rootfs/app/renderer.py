@@ -101,8 +101,10 @@ LEAVE_AFTER = float(os.environ.get("GROUP_LEAVE_AFTER", "30"))   # plugin sendin
 JOIN_RETRY = float(os.environ.get("GROUP_RETRY", "60"))          # after a failed join or leave
 SENDSPIN_PORT = 8927                                   # Music Assistant's Sendspin server
 # The picture reaches the screen ~0.1 s after it is drawn: audio from Music Assistant (the plugin's waveforms and the
-# Sendspin player's samples) is drawn that much before it is heard (the same lead the Odroid's feed used)
-PICTURE_LEAD_US = int(float(os.environ.get("PICTURE_LEAD_MS", os.environ.get("SENDSPIN_LEAD_MS", "100"))) * 1000)
+# Sendspin player's samples) is drawn that much before it is heard. The `picture_lead_ms` option (Renderer.lead_us);
+# 100 is the lead the Odroid's feed used.
+PICTURE_LEAD_MS = 100
+MAX_PICTURE_LEAD_MS = 1000
 SENDSPIN_FPS = 30                                      # PCM messages to the page per second
 
 
@@ -114,12 +116,20 @@ def options():
     """App options from Home Assistant (/data/options.json), or defaults."""
     opts = {"width": 640, "height": 400, "fps": 30, "jpeg_quality": 80, "gpu": True, "audio_device": "",
             "music_assistant": "",
-            "music_assistant_token": "", "auto_group": True, "channels": []}
+            "music_assistant_token": "", "auto_group": True, "picture_lead_ms": PICTURE_LEAD_MS, "channels": []}
     try:
         opts.update(json.loads(Path(os.environ.get("OPTIONS_FILE", "/data/options.json")).read_text()))
     except (OSError, ValueError):
         pass
     return opts
+
+
+def picture_lead_us(opts):
+    """The `picture_lead_ms` option in µs, kept to 0…MAX_PICTURE_LEAD_MS (the default when missing or not a number)."""
+    v = opts.get("picture_lead_ms", PICTURE_LEAD_MS)
+    if not isinstance(v, (int, float)) or isinstance(v, bool) or v != v:
+        v = PICTURE_LEAD_MS
+    return int(min(max(v, 0), MAX_PICTURE_LEAD_MS) * 1000)
 
 
 def load_state():
@@ -337,7 +347,7 @@ class PluginFeed:
     def due(self, ts):
         """When a frame stamped with Music Assistant's time is to be drawn, on our clock: when it is heard, less the
         picture's lag, plus the delay setting."""
-        return ts - self.offset_us - PICTURE_LEAD_US + int(float(self.c.tuning()["delayMs"]) * 1000)
+        return ts - self.offset_us - self.c.r.lead_us + int(float(self.c.tuning()["delayMs"]) * 1000)
 
     async def run(self):
         """Keep the feed while the channel is watched (and a little longer), retrying when it drops."""
@@ -536,7 +546,7 @@ class SendspinSource:
         return d
 
     def due_us(self):
-        return self.client.now_us() + PICTURE_LEAD_US
+        return self.client.now_us() + self.c.r.lead_us
 
     def read(self):
         """The samples whose moment has come, as (mono int16 bytes, rate)."""
@@ -1180,6 +1190,7 @@ class Renderer:
         self.meant = False          # the page is going away because the app said so: no preset is to blame
         self.closing = False        # the app is shutting down
         self.later = set()          # tasks started from the page's socket
+        self.lead_us = picture_lead_us(opts)
         ma = str(opts.get("music_assistant") or "").strip()
         token = str(opts.get("music_assistant_token") or "").strip()
         self.ma = MusicAssistant(ma, token) if ma and token else None
@@ -1538,7 +1549,7 @@ class Renderer:
         return web.json_response({**c.status, "gl": self.gl, "viewers": len(c.viewers), "devices": len(c.sources),
                                   "page": self.page is not None, "device": c.device, "sources": cs["sources"],
                                   "channel": c.id, "player": cs["player"], "source": cs["source"],
-                                  "sendspin": cs["sendspin"],
+                                  "sendspin": cs["sendspin"], "picture_lead_ms": self.lead_us // 1000,
                                   "channels": [{"id": x.id, "name": x.name, "viewers": len(x.viewers),
                                                 "player": x.player or None,
                                                 "feed": x.feed.state if x.feed else None,
@@ -1616,7 +1627,8 @@ def main():
     app.on_shutdown.append(r.shutting_down)
     app.on_cleanup.append(r.stop)
     names = ", ".join((c.name or c.id) + (f" ← {c.player}" if c.player else "") for c in r.channels)
-    log(f"Milkdrop renderer on port {PORT}: {opts['width']}×{opts['height']} at up to {opts['fps']} fps; channels: {names}")
+    log(f"Milkdrop renderer on port {PORT}: {opts['width']}×{opts['height']} at up to {opts['fps']} fps; channels: {names}; "
+        f"audio from Music Assistant drawn {r.lead_us // 1000} ms before it is heard (picture_lead_ms)")
     web.run_app(app, host=os.environ.get("MILKDROP_HOST", "0.0.0.0"), port=PORT, print=None, access_log=None)
 
 

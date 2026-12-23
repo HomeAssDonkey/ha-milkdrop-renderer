@@ -6,12 +6,15 @@ Newest first.
 
 - **Local files now keep time like the radio.** The Sendspin player's audio (the radio) was drawn 0.1 s before it is
   heard, because the picture reaches the screen about that much later; the plugin's waveforms (local files) were drawn
-  right when heard, so they showed up a little late. Both now get the same 0.1 s head start.
+  right when heard, so they showed up a little late. Both now get the same head start.
+- **The head start is a new option, `picture_lead_ms`** (0–1000, default 100), in the app's Configuration tab. Raise it
+  if the picture moves after the beat, lower it if before; "Zylot - Paint Spill (Music Reactive Paint Mix)" shows it
+  best. The `delayMs` setting can only make the picture later, so it can't do this. `/status` shows the value in use.
 - **`/status` shows whether the Sendspin audio reaches the picture.** A new `audio` part under `sendspin`: how often
   audio goes to the picture and how loud it is, how much is waiting and how soon it is due, whether the clock is
   synced, and how many chunks had to be dropped. Room for audio waiting was also raised well above what Music
   Assistant may send ahead, so none has to be dropped.
-- After merging: update the app.
+- After merging: update the app. Nothing to set: `picture_lead_ms` starts at 100, the head start the radio already had.
 
 ## 0.8.2
 

@@ -28,6 +28,7 @@ options:
   music_assistant: ""
   music_assistant_token: ""
   auto_group: true
+  picture_lead_ms: 100
   player: ""
   channels: []
 schema:
@@ -40,6 +41,7 @@ schema:
   music_assistant: str?
   music_assistant_token: password?
   auto_group: bool
+  picture_lead_ms: int(0,1000)
   player: str?
   channels:
     - name: str
