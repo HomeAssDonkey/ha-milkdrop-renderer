@@ -158,6 +158,26 @@ async def test_sendspin_audio():
     c2.sendspin.client = FakeClient()
     assert abs(c2.sendspin.due_us() - c2.sendspin.client.now_us() - 300_000) < 1000
     print("picture_lead_ms moves both the Sendspin samples and the plugin's waveforms")
+    # plugin_gain: the option, kept to 25…800; scales the plugin's waveforms around 128 and clips them
+    for v, want in ((300, 300), (5, 25), (5000, 800), ("x", 100), (None, 100), (True, 100)):
+        assert R.plugin_gain({} if v is None else {"plugin_gain": v}) == want, (v, want)
+    assert R.gain_table(100) is None and r2.gain == 100 and r2.gain_table is None
+    t = R.gain_table(300)
+    assert bytes([128, 138, 118, 200, 20, 0, 255]).translate(t) == bytes([128, 158, 98, 255, 0, 0, 255])
+    r3 = make({"plugin_gain": 200})
+    c3 = r3.by_id["garage"]
+    sent = []
+
+    async def to_page(kind, b):
+        sent.append((kind, b))
+    c3.to_page_bytes, c3.viewers, c3.drawing = to_page, {object()}, lambda info: True
+    c3.feed.waves.append((0, bytes([128, 140, 100]) * 341 + bytes([128])))
+    task = asyncio.create_task(c3.feed.pump())
+    await asyncio.sleep(0.1)
+    task.cancel()
+    waves = [b for k, b in sent if k == R.WAVE]
+    assert waves and waves[0][:3] == bytes([128, 152, 72]), waves[:1]
+    print("plugin_gain scales the plugin's waveforms for the picture, clipped to 0…255")
     # a seek clears what comes after it
     ss.on_chunk(now + 9_000_000, chunk, fmt())
     ss.on_chunk(now + 9_100_000, chunk, fmt())

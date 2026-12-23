@@ -83,6 +83,7 @@ The app looks for Music Assistant's Sendspin server on the same host as `music_a
 | `music_assistant` | *(empty)* | Your Music Assistant server: `192.0.2.5`, `192.0.2.5:8095` or `http://…` |
 | `music_assistant_token` | *(empty)* | A long-lived Music Assistant token |
 | `picture_lead_ms` | 100 | How much earlier than it is heard audio from Music Assistant (the plugin's and the Sendspin player's) is drawn, to make up for the picture reaching the screen later (0–1000). Raise it if the picture moves after the beat, lower it if before. The `delayMs` setting can only make the picture later |
+| `plugin_gain` | 100 | How big the plugin's waveforms (local files) are drawn, in percent (25–800). Local files are often quieter than the radio, which is loudness-normalised and squeezed by the station; raise it (try 200) if Milkdrop reacts less to them. It only changes the picture, never what you hear, and not the Sendspin player's audio |
 | `auto_group` | true | Group each channel's Sendspin player with its speaker by itself when the plugin sends no audio (radio). Off = group it by hand |
 | `channels` | *(none)* | A visualizer per speaker: `name`, `player` (a Music Assistant player, by name or id), and optionally `audio_device`. None = one visualizer, as before |
 | `player` | *(empty)* | Without channels: the Music Assistant player to visualize |
@@ -130,7 +131,9 @@ for anything else, such as live radio, the app listens for a strong beat itself.
 frames already come timed to the sound. Audio from Music Assistant (the plugin's and the Sendspin player's) is drawn
 `picture_lead_ms` (0.1 s) before it is heard, because the picture reaches the screen about that much later. To tune it,
 play something with a clear beat, show a preset that reacts sharply (such as "Zylot - Paint Spill (Music Reactive
-Paint Mix)", black when there's no sound), and change the option until the picture lands on the beat. If a speaker reports its
+Paint Mix)", black when there's no sound), and change the option until the picture lands on the beat. If local files
+look tamer than the radio, raise `plugin_gain`: the radio arrives louder and more squeezed, so the same preset moves
+more with it. If a speaker reports its
 position late (some do), raise the delay.
 
 ## Which source it hears
