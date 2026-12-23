@@ -105,6 +105,10 @@ SENDSPIN_PORT = 8927                                   # Music Assistant's Sends
 # 100 is the lead the Odroid's feed used.
 PICTURE_LEAD_MS = 100
 MAX_PICTURE_LEAD_MS = 1000
+# The plugin's waveforms (local files) are often quieter than the radio, which is loudness-normalised and compressed:
+# the `plugin_gain` option (percent) scales them for the picture only; nothing heard changes (Renderer.gain).
+PLUGIN_GAIN = 100
+MIN_PLUGIN_GAIN, MAX_PLUGIN_GAIN = 25, 800
 SENDSPIN_FPS = 30                                      # PCM messages to the page per second
 
 
@@ -116,7 +120,8 @@ def options():
     """App options from Home Assistant (/data/options.json), or defaults."""
     opts = {"width": 640, "height": 400, "fps": 30, "jpeg_quality": 80, "gpu": True, "audio_device": "",
             "music_assistant": "",
-            "music_assistant_token": "", "auto_group": True, "picture_lead_ms": PICTURE_LEAD_MS, "channels": []}
+            "music_assistant_token": "", "auto_group": True, "picture_lead_ms": PICTURE_LEAD_MS,
+            "plugin_gain": PLUGIN_GAIN, "channels": []}
     try:
         opts.update(json.loads(Path(os.environ.get("OPTIONS_FILE", "/data/options.json")).read_text()))
     except (OSError, ValueError):
@@ -130,6 +135,23 @@ def picture_lead_us(opts):
     if not isinstance(v, (int, float)) or isinstance(v, bool) or v != v:
         v = PICTURE_LEAD_MS
     return int(min(max(v, 0), MAX_PICTURE_LEAD_MS) * 1000)
+
+
+def plugin_gain(opts):
+    """The `plugin_gain` option in percent, kept to MIN…MAX_PLUGIN_GAIN (the default when missing or not a number)."""
+    v = opts.get("plugin_gain", PLUGIN_GAIN)
+    if not isinstance(v, (int, float)) or isinstance(v, bool) or v != v:
+        v = PLUGIN_GAIN
+    return int(min(max(v, MIN_PLUGIN_GAIN), MAX_PLUGIN_GAIN))
+
+
+def gain_table(percent):
+    """A bytes.translate table that scales a waveform (uint8, 128 = silence) by percent and clips it to 0…255, or None
+    for 100 (left as it is)."""
+    if percent == 100:
+        return None
+    g = percent / 100
+    return bytes(min(255, max(0, round(128 + (b - 128) * g))) for b in range(256))
 
 
 def load_state():
@@ -457,6 +479,8 @@ class PluginFeed:
             while self.waves and self.due(self.waves[0][0]) <= now:
                 ts, wave = self.waves.popleft()
             if wave is not None:
+                if self.c.r.gain_table is not None:
+                    wave = wave.translate(self.c.r.gain_table)
                 await self.c.to_page_bytes(WAVE, wave)
             while self.beats and self.due(self.beats[0][0]) <= now:
                 _, flags = self.beats.popleft()
@@ -1191,6 +1215,8 @@ class Renderer:
         self.closing = False        # the app is shutting down
         self.later = set()          # tasks started from the page's socket
         self.lead_us = picture_lead_us(opts)
+        self.gain = plugin_gain(opts)
+        self.gain_table = gain_table(self.gain)
         ma = str(opts.get("music_assistant") or "").strip()
         token = str(opts.get("music_assistant_token") or "").strip()
         self.ma = MusicAssistant(ma, token) if ma and token else None
@@ -1550,6 +1576,7 @@ class Renderer:
                                   "page": self.page is not None, "device": c.device, "sources": cs["sources"],
                                   "channel": c.id, "player": cs["player"], "source": cs["source"],
                                   "sendspin": cs["sendspin"], "picture_lead_ms": self.lead_us // 1000,
+                                  "plugin_gain": self.gain,
                                   "channels": [{"id": x.id, "name": x.name, "viewers": len(x.viewers),
                                                 "player": x.player or None,
                                                 "feed": x.feed.state if x.feed else None,
@@ -1628,7 +1655,8 @@ def main():
     app.on_cleanup.append(r.stop)
     names = ", ".join((c.name or c.id) + (f" ← {c.player}" if c.player else "") for c in r.channels)
     log(f"Milkdrop renderer on port {PORT}: {opts['width']}×{opts['height']} at up to {opts['fps']} fps; channels: {names}; "
-        f"audio from Music Assistant drawn {r.lead_us // 1000} ms before it is heard (picture_lead_ms)")
+        f"audio from Music Assistant drawn {r.lead_us // 1000} ms before it is heard (picture_lead_ms); "
+        f"local-file waveforms at {r.gain}% (plugin_gain)")
     web.run_app(app, host=os.environ.get("MILKDROP_HOST", "0.0.0.0"), port=PORT, print=None, access_log=None)
 
 

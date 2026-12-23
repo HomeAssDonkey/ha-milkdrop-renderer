@@ -2,6 +2,16 @@
 
 Newest first.
 
+## 0.8.4
+
+- **New option `plugin_gain`** (25–800 %, default 100), in the app's Configuration tab: makes the plugin's waveforms
+  (local files) bigger for the picture. Local files are often quieter than the radio, which is loudness-normalised and
+  squeezed by the station, so Milkdrop reacted less to them. It only changes the picture, never what you hear, and
+  leaves the Sendspin player's audio (the radio) alone. Loud parts are clipped, as a loud song would be. `/status`
+  and the startup log show the value in use.
+- After merging: update the app. Nothing changes until you set it: try `plugin_gain: 200` and play a local file next to
+  the radio on a preset that reacts sharply.
+
 ## 0.8.3
 
 - **Local files now keep time like the radio.** The Sendspin player's audio (the radio) was drawn 0.1 s before it is
