@@ -6,6 +6,8 @@ Newest first.
 
 ## 0.7.4
 
+- The pull request rules in `CLAUDE.md` are now the same in all of Adam's repos: every PR aims at `main`, stays a draft until it is done and tested, and goes back to draft (with a comment saying why) before it is changed. So: merge only PRs that aren't drafts. Nothing in the project itself changed.
+  After merging: nothing to do.
 - **All of Milkdrop's words and buttons now take the song title's look.** The preset name that pops up, the button
   labels and outlines, and the words in the Favorite, Presets and Settings panels are drawn the same way as the song
   title: with **Inverted** each letter and button edge is the inverse of the picture under it, with **Inverted + edge**
