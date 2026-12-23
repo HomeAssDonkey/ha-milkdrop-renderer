@@ -259,25 +259,41 @@ test("a locked preset is kept on a beat too, and even when it is slower than the
   assert.deepEqual(p.status().slow, []);
 });
 
-test("swipe down again while locked keeps the preset in the favorites; swipe up only unlocks", () => {
+test("swipe down again while locked shows the lists to choose from; swipe up only unlocks", () => {
+  const p = page({ fps: 30, w: 720, h: 450 });
+  p.say({ type: "config", width: 720, height: 450, fps: 30, channels: 1 });
+  p.say({ type: "pool", names: null, lists: { Favorites: ["a"] }, playing: "" });
+  p.say({ type: "preset", name: "c" });
+  p.run(0.1);
+  const listed = () => p.sent.filter((m) => m.type === "do" && m.m.type === "list").map((m) => m.m);
+  p.touch("down"); // locks
+  p.run(0.1);
+  assert.equal(p.touch("tap", 0.5, 0.05), true, "locking shows no buttons: a tap still leaves");
+  p.touch("down"); // again: the Favorite panel, nothing added yet
+  p.run(0.1);
+  assert.deepEqual(listed(), []);
+  assert.equal(p.touch("tap", 100 / 720, 353 / 450), false, "a button was hit"); // New list with it
+  assert.deepEqual(listed(), [{ type: "list", op: "create", name: "Favorites 2", preset: "c" }]);
+  assert.equal(p.status().locked, true);
+  p.touch("up");
+  assert.equal(p.status().locked, false);
+  p.touch("up");
+  assert.equal(listed().length, 1, "up never adds anything");
+});
+
+test("swipe down on a locked favorite takes it out of every list it is in, and it stays locked", () => {
   const p = page({ fps: 30 });
-  p.say({ type: "pool", names: null, lists: {}, playing: "" });
+  p.say({ type: "pool", names: null, lists: { Favorites: ["c", "a"], Rock: ["c"], Jazz: ["b"] }, playing: "" });
   p.say({ type: "preset", name: "c" });
   const listed = () => p.sent.filter((m) => m.type === "do" && m.m.type === "list").map((m) => m.m);
   p.touch("down"); // locks
   assert.deepEqual(listed(), []);
-  p.touch("down"); // again: no list yet, so a new one
-  assert.deepEqual(listed(), [{ type: "list", op: "create", name: "Favorites", preset: "c" }]);
-  p.touch("down"); // already a favorite: nothing more
-  assert.equal(listed().length, 1);
-  p.say({ type: "pool", names: null, lists: { Favorites: ["c"], Rock: ["a"] }, playing: "Rock" });
-  p.say({ type: "preset", name: "d" });
-  p.touch("down");
-  assert.deepEqual(listed().at(-1), { type: "list", op: "add", name: "Rock", preset: "d" }, "the list being played");
-  p.touch("up");
-  assert.equal(p.status().locked, false);
-  p.touch("up");
-  assert.equal(listed().length, 2, "up never adds anything");
+  p.touch("down"); // a favorite already: out of Favorites and Rock, Jazz untouched
+  assert.deepEqual(listed(), [{ type: "list", op: "remove", name: "Favorites", preset: "c" },
+                              { type: "list", op: "remove", name: "Rock", preset: "c" }]);
+  assert.equal(p.status().locked, true, "still locked");
+  p.touch("down"); // not a favorite any more: the lists to choose from again, nothing sent by itself
+  assert.equal(listed().length, 2);
 });
 
 test("closing Milkdrop and opening it again stays on the same preset, however long it was closed", () => {

@@ -92,8 +92,9 @@ If the drawing page comes up black (no real picture for 10 seconds while a scree
 Chromium by itself, up to 3 times in a row. The log says `the picture has been black for 10 s, restarting Chromium`.
 
 A board that plays the picture itself passes its touches on (`POST /touch`): tap, hold, swipe left or right (`next`,
-`prev`), swipe down (`down`: lock the preset that is playing; again while locked, keep it in the favorites, in the list
-being played or one called "Favorites") and swipe up (`up`: unlock). A ★ before the name says it is a favorite, and
+`prev`), swipe down (`down`: lock the preset that is playing; again while locked, show the **Favorite** panel to choose
+the list to keep it in, or **New list with it**; again on a preset that is a favorite already, take it out of every list
+it is in, still locked) and swipe up (`up`: unlock). A ★ before the name says it is a favorite, and
 `Locked ·` that it is locked. The lock is the `locked` setting on `/control` and shows in `/status`. Closing Milkdrop and
 opening it again, or restarting the app, comes back to the same preset.
 

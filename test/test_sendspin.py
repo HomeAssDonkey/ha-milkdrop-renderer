@@ -345,7 +345,7 @@ async def test_grouping(ma):
     c.viewers.add("v")
     task = asyncio.create_task(g.run())
     try:
-        await wait_for(lambda: ma.calls, "a join")
+        await wait_for(lambda: g.joined, "a join")
         g.joined_at -= 60                                     # past the grace after joining
         await ma.set_members("garage-radio", remove=["up-ours"])
         await wait_for(lambda: g.kicked, "noticed")
