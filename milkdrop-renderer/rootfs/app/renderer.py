@@ -26,11 +26,21 @@ heard at; the app syncs to that clock and hands Chromium each frame when it is
 due, plus the delay setting. Beats from the plugin make preset changes land on a
 beat.
 
+The plugin can't read every stream: for a radio station it connects but sends no
+audio. So a channel with a `player` also has its own silent Sendspin player in
+Music Assistant ("Milkdrop <channel>", SendspinSource): approved once in Music
+Assistant, it is grouped with the channel's player (Grouper: automatically while
+the channel is watched, the player plays and the plugin sends nothing, unless
+`auto_group` is off) and gets the same audio, stamped with when it is heard.
+
 Other sources, as before: devices that send their own audio to /audio.
-A channel listens to one of them, chosen by name, address or id (`audio_device`,
-or from a settings page, which is remembered in /data/state.json and wins over the
-option; empty = any device). A channel with a `player` hears it unless a device is
-chosen.
+
+One source is drawn at a time. A channel listens to one chosen by name, address
+or id (`audio_device`, or from a settings page, which is remembered in
+/data/state.json and wins over the option). With none chosen, the channel picks
+(Channel.choose): the plugin while its waveforms arrive, else its Sendspin player,
+else a device; a source that is drawn stays drawn while it sends audio, and the
+plugin only takes over once its waveforms have kept coming for STEADY seconds.
 
 /control?channel=… is for settings pages (no audio): it takes the same commands
 as /audio's text messages plus {"type":"source","device":"<name>"} and sends back
@@ -42,6 +52,7 @@ waveform (1024 × uint8, 128 = silence), 3 = a beat (flags, bit 0 = downbeat).
 """
 import asyncio
 import collections
+import contextlib
 import json
 import os
 import re
@@ -49,6 +60,8 @@ import shutil
 import struct
 import sys
 import time
+import urllib.parse
+from array import array
 from pathlib import Path
 
 import aiohttp
@@ -78,6 +91,17 @@ MAX_BLACK_RESTARTS = 3                                 # in a row, with no real 
 GRACE = float(os.environ.get("FEED_GRACE", "30"))      # keep the plugin feed this long after the last viewer
 PCM, WAVE, BEAT = 1, 2, 3                              # kinds of binary message to the page
 WAVE_TAG, BEAT_TAG = 22, 17                            # the plugin's binary frames
+NO_AUDIO, STREAMING = "connected, no audio", "streaming"   # the plugin feed's state once connected
+# Choosing a channel's source (Channel.choose) and grouping its Sendspin player (Grouper)
+STEADY = float(os.environ.get("SOURCE_STEADY", "2"))   # plugin waveforms this long without a gap: it takes over
+JOIN_AFTER = float(os.environ.get("GROUP_JOIN_AFTER", "6"))      # playing, plugin silent this long: join the group
+LEAVE_AFTER = float(os.environ.get("GROUP_LEAVE_AFTER", "30"))   # plugin sending this long while joined: leave
+JOIN_RETRY = float(os.environ.get("GROUP_RETRY", "60"))          # after a failed join or leave
+SENDSPIN_PORT = 8927                                   # Music Assistant's Sendspin server
+# The picture reaches the screen ~0.1 s after it is drawn: Sendspin audio is drawn that much before it is heard
+# (the same lead the Odroid's feed used)
+SENDSPIN_LEAD_US = int(float(os.environ.get("SENDSPIN_LEAD_MS", "100")) * 1000)
+SENDSPIN_FPS = 30                                      # PCM messages to the page per second
 
 
 def log(msg):
@@ -88,7 +112,7 @@ def options():
     """App options from Home Assistant (/data/options.json), or defaults."""
     opts = {"width": 640, "height": 400, "fps": 30, "jpeg_quality": 80, "gpu": True, "audio_device": "",
             "music_assistant": "",
-            "music_assistant_token": "", "channels": []}
+            "music_assistant_token": "", "auto_group": True, "channels": []}
     try:
         opts.update(json.loads(Path(os.environ.get("OPTIONS_FILE", "/data/options.json")).read_text()))
     except (OSError, ValueError):
@@ -183,6 +207,38 @@ def ma_base(addr):
     if not re.search(r":\d+$", hostpart):
         a = a.replace(hostpart, hostpart + ":8095", 1)
     return re.sub(r"/ws$", "", a)
+
+
+def sendspin_url(ma_ws_base):
+    """Music Assistant's Sendspin server, on the same host as its API: 'ws://192.0.2.5:8095' → 'ws://192.0.2.5:8927/sendspin'."""
+    host = urllib.parse.urlsplit(ma_ws_base).hostname or "localhost"
+    return f"ws://{'[' + host + ']' if ':' in host else host}:{SENDSPIN_PORT}/sendspin"
+
+
+def heard(info, now=None):
+    """A source sent audio just now. `since` is when it started sending after a gap."""
+    now = time.monotonic() if now is None else now
+    if now - info["last"] >= LIVE_SECONDS:
+        info["since"] = now
+    info["last"] = now
+
+
+def live(info, now=None):
+    return info is not None and (time.monotonic() if now is None else now) - info["last"] < LIVE_SECONDS
+
+
+def mono16(raw, channels):
+    """Interleaved little-endian int16 → mono int16 bytes."""
+    if channels == 1:
+        return raw[:len(raw) // 2 * 2]
+    st = array("h")
+    st.frombytes(raw[:len(raw) // (2 * channels) * 2 * channels])
+    if sys.byteorder != "little":
+        st.byteswap()
+    mono = array("h", [sum(st[i:i + channels]) // channels for i in range(0, len(st), channels)])
+    if sys.byteorder != "little":
+        mono.byteswap()
+    return mono.tobytes()
 
 
 def channel_specs(opts):
@@ -327,6 +383,7 @@ class PluginFeed:
             if self.waves and ts < self.waves[-1][0]:
                 self.waves.clear()                     # the timeline jumped back (a seek)
             self.waves.append((ts, b[9:9 + 1024]))
+            heard(self.c.plugin_info)                  # the plugin is sending audio (not only connected)
         elif len(b) >= 10 and b[0] == BEAT_TAG:
             ts = struct.unpack_from(">q", b, 1)[0]
             if not self.beats or ts > self.beats[-1][0]:
@@ -335,7 +392,7 @@ class PluginFeed:
     async def text(self, m):
         t = m.get("type")
         if t == "auth_ok":
-            await self.set_state("connected")
+            await self.set_state(NO_AUDIO)
         elif t == "server/time":
             p = m.get("payload") or {}
             t1 = self.now_us()
@@ -345,10 +402,9 @@ class PluginFeed:
                 self.best_rtt = rtt if self.best_rtt is None else min(self.best_rtt, rtt)
                 self.offset_us = int(p.get("server_received", t0)) - (t0 + t1) // 2
         elif t in ("stream/start", "stream/clear", "stream/end"):
+            # stream/start comes even when no audio follows (a radio station): "streaming" waits for waveforms
             self.waves.clear()
             self.beats.clear()
-            if t == "stream/start":
-                await self.set_state("streaming")
         elif t == "error":
             raise RuntimeError(m.get("message") or "error")
 
@@ -364,18 +420,421 @@ class PluginFeed:
         """Hand the page the newest waveform that is due, and each beat as it comes due (~60 times a second)."""
         while True:
             await asyncio.sleep(1 / 60)
-            if not self.c.viewers or not self.c.wanted(self.c.plugin_info):
+            if self.state in (NO_AUDIO, STREAMING):
+                await self.set_state(STREAMING if live(self.c.plugin_info) else NO_AUDIO)
+            if not self.c.viewers or not self.c.drawing(self.c.plugin_info):
+                # not drawn: what comes due is dropped, so a switch back doesn't replay it
+                now = self.now_us()
+                while self.waves and self.due(self.waves[0][0]) <= now:
+                    self.waves.popleft()
+                while self.beats and self.due(self.beats[0][0]) <= now:
+                    self.beats.popleft()
                 continue
             now = self.now_us()
             wave = None
             while self.waves and self.due(self.waves[0][0]) <= now:
                 ts, wave = self.waves.popleft()
             if wave is not None:
-                self.c.plugin_info["last"] = time.monotonic()
                 await self.c.to_page_bytes(WAVE, wave)
             while self.beats and self.due(self.beats[0][0]) <= now:
                 _, flags = self.beats.popleft()
                 await self.c.to_page_bytes(BEAT, flags)
+
+
+class SendspinSource:
+    """A channel's own silent Sendspin player in Music Assistant ("Milkdrop <channel>"). Grouped there with the
+    channel's player, it is sent the same audio, each chunk stamped with when it is heard; the samples go to the page
+    as PCM at that moment (less the picture's lag). Its key and pairing are kept in /data/sendspin/<channel>/, so an
+    update or restart is the same player and needs no new approval. Nothing else depends on it: when aiosendspin is
+    missing or Music Assistant can't be reached, it only says so in its state."""
+    MAX_CHUNKS = 600                    # chunks are ≤150 ms: about a minute
+
+    def __init__(self, channel, url, state_dir):
+        self.c = channel
+        self.url = url
+        self.dir = Path(state_dir)
+        self.name = f"Milkdrop {channel.name}".strip() if channel.id != "main" else "Milkdrop"
+        self.info = {"id": "sendspin", "name": self.name, "ip": "Sendspin", "last": 0.0, "since": 0.0}
+        self.state = "off"
+        self.client = None
+        self.client_id = ""             # the Sendspin client id (its public key); not Music Assistant's player id
+        self.allowed = None             # Music Assistant lets it play (None: can't tell)
+        self.buf = collections.deque()  # [server_ts_us, rate, channels, bytes]
+
+    async def set_state(self, s):
+        if s != self.state:
+            self.state = s
+            log(f"{self.c.label()}: Sendspin player \"{self.name}\": {s}")
+            await self.c.control_changed()
+
+    # The client's callbacks run inside its reader: never let one raise.
+    def on_chunk(self, ts, data, fmt, _send_ahead=0):
+        try:
+            pcm = fmt.pcm_format
+            if getattr(fmt.codec, "value", fmt.codec) != "pcm" or pcm.bit_depth != 16:
+                return
+            self.buf.append([ts, pcm.sample_rate, pcm.channels, data])
+            while len(self.buf) > self.MAX_CHUNKS:
+                self.buf.popleft()
+            heard(self.info)
+        except Exception as err:          # noqa: BLE001
+            log(f"{self.c.label()}: Sendspin: bad audio chunk ignored ({err})")
+
+    def on_clear(self, msg):
+        p = msg.payload
+        if p.roles is not None and "player" not in p.roles:
+            return
+        if p.from_timestamp is None:
+            self.buf.clear()
+        else:
+            self.buf = collections.deque(x for x in self.buf if x[0] < p.from_timestamp)
+
+    def on_end(self, roles):
+        if roles is None or "player" in roles:
+            self.buf.clear()
+
+    def due_us(self):
+        return self.client.now_us() + SENDSPIN_LEAD_US
+
+    def read(self):
+        """The samples whose moment has come, as (mono int16 bytes, rate)."""
+        c = self.client
+        if c is None or not self.buf:
+            return b"", 0
+        due = self.due_us()
+        out, rate = [], 0
+        while self.buf:
+            ts, r, ch, data = self.buf[0]
+            if rate and r != rate:
+                break
+            start = c.compute_play_time(ts)
+            if start > due:
+                break
+            fb = 2 * ch
+            frames = len(data) // fb
+            n = min(frames, int((due - start) * r // 1_000_000) + 1)
+            out.append(mono16(data[:n * fb], ch))
+            rate = r
+            if n < frames:              # keep the rest of this chunk for later
+                self.buf[0] = [ts + n * 1_000_000 // r, r, ch, data[n * fb:]]
+                break
+            self.buf.popleft()
+        return b"".join(out), rate
+
+    def skip(self):
+        """Drop what is due without converting it (not drawn)."""
+        c = self.client
+        if c is None:
+            return
+        due = self.due_us()
+        while self.buf and c.compute_play_time(self.buf[0][0]) <= due:
+            self.buf.popleft()
+
+    async def pump(self):
+        """Hand the page what is due, ~30 times a second, while the channel is watched and draws this player."""
+        while True:
+            await asyncio.sleep(1 / SENDSPIN_FPS)
+            if not self.c.viewers or not self.c.drawing(self.info):
+                self.skip()
+                continue
+            pcm, rate = self.read()
+            if pcm and rate:
+                await self.c.to_page_bytes(PCM, struct.pack("<I", rate) + pcm)
+
+    def identity(self):
+        from aiosendspin.noise.keys import Identity
+        key = self.dir / "identity.key"
+        with contextlib.suppress(OSError, ValueError):
+            return Identity.from_private_bytes(key.read_bytes())
+        ident = Identity.generate()
+        tmp = key.with_suffix(".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(ident.private_bytes)
+        os.replace(tmp, key)
+        log(f"{self.c.label()}: new Sendspin player key saved in {key}")
+        return ident
+
+    async def make_client(self):
+        from aiosendspin.client import SendspinClient
+        from aiosendspin.models.core import DeviceInfo
+        from aiosendspin.models.player import ClientHelloPlayerSupport, SupportedAudioFormat
+        from aiosendspin.models.types import AudioCodec, Roles
+        from aiosendspin.noise.trust_store import FileClientPairingStore
+
+        self.dir.mkdir(parents=True, exist_ok=True)
+        store = await FileClientPairingStore.open(self.dir / "pairing.json")
+        # Plain 16-bit PCM only: nothing to decode. Servers must offer 1 or 2 channels at 44.1 and 48 kHz.
+        formats = [SupportedAudioFormat(codec=AudioCodec.PCM, channels=ch, sample_rate=r, bit_depth=16)
+                   for r in (48000, 44100) for ch in (2, 1)]
+        ident = self.identity()
+        client = SendspinClient(
+            ident, self.name, [Roles.PLAYER],
+            pairing_store=store,
+            device_info=DeviceInfo(product_name="Milkdrop renderer", manufacturer="ha-milkdrop-renderer",
+                                   software_version="milkdrop-renderer"),
+            player_support=ClientHelloPlayerSupport(supported_formats=formats, buffer_capacity=4_000_000),
+        )
+        # Lets Music Assistant offer its one-time approval for this player (Start setup → Connect unpaired)
+        await client.set_unpaired_access(enabled=True)
+        client.add_audio_chunk_listener(self.on_chunk)
+        client.add_stream_clear_listener(self.on_clear)
+        client.add_stream_end_listener(self.on_end)
+        self.client_id = ident.peer_id
+        return client
+
+    async def run(self):
+        try:
+            from aiosendspin.client import ConnectionRejectedError
+            self.client = await self.make_client()
+        except ImportError as err:
+            return await self.set_state(f"off: aiosendspin isn't installed ({err})")
+        except Exception as err:          # noqa: BLE001 - a broken key or store must not stop the app
+            return await self.set_state(f"off: {type(err).__name__}: {err}")
+        log(f"{self.c.label()}: Sendspin player \"{self.name}\" (client id {self.client_id}) → {self.url}")
+        tasks = [asyncio.create_task(self.pump())]
+        try:
+            while True:
+                ended = asyncio.Event()
+                remove = self.client.add_disconnect_listener(ended.set)
+                try:
+                    if not self.state.startswith("can't reach"):     # retrying quietly
+                        await self.set_state("connecting")
+                    await self.client.connect(self.url)
+                    await self.set_state("connected")
+                    await self.watch(ended)
+                    log(f"{self.c.label()}: Sendspin connection closed; reconnecting")
+                except (ConnectionRejectedError, aiohttp.ClientError, OSError, asyncio.TimeoutError,
+                        RuntimeError, ValueError) as err:
+                    await self.set_state(f"can't reach Music Assistant's Sendspin server ({type(err).__name__}: {err})")
+                finally:
+                    remove()
+                    self.buf.clear()
+                    self.allowed = None
+                    with contextlib.suppress(Exception):
+                        await self.client.disconnect()
+                await asyncio.sleep(10)
+        finally:
+            for t in tasks:
+                t.cancel()
+
+    async def watch(self, ended):
+        """Say whether Music Assistant lets this player play, until the link ends."""
+        # The server activates the player role once the player is approved. aiosendspin 14 has no public getter for
+        # the roles, so read the field and say nothing if it's gone in a later version.
+        while not ended.is_set():
+            roles = getattr(getattr(self.client, "_admitted_connection", None), "_active_roles", None)
+            self.allowed = None if roles is None else any(str(r).startswith("player") for r in roles)
+            if self.allowed is False:
+                await self.set_state("waiting for approval in Music Assistant "
+                                     f"(Settings → Players → {self.name} → Start setup → Connect unpaired)")
+            elif live(self.info):
+                await self.set_state("receiving audio")
+            else:
+                await self.set_state("connected" if self.allowed is None else "approved, no audio")
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(ended.wait(), 1)
+
+
+class Grouper:
+    """Groups a channel's Sendspin player with the channel's Music Assistant player while it is needed: the channel is
+    watched, the player plays and the plugin sends no audio (a radio station). It leaves again once nobody watches (after
+    the grace time) or the plugin has sent audio for LEAVE_AFTER seconds. It only ever adds or removes its own player,
+    never one it didn't add itself, and never touches another member, the playback or the volume. With `auto_group`
+    off it only reports whether the player is grouped (by hand)."""
+
+    def __init__(self, channel, auto, joined=""):
+        self.c = channel
+        self.auto = auto
+        self.state = "off"
+        self.players = {}               # Music Assistant's players by id, kept up to date from its events
+        self.ours = ""                  # our Sendspin player's id in Music Assistant (not its Sendspin client id)
+        # the group leader we joined ourselves ("" = none); kept in the state file, so after a restart the app still
+        # knows it joined (and leaves again) rather than taking it for grouping by hand
+        self.joined = joined if isinstance(joined, str) else ""
+        self.restored = bool(self.joined)   # not yet seen grouped since the restart
+        self.joined_at = -1e9
+        self.kicked = False             # somebody took our player out of the group: not again until the next watch
+        self.quiet_since = None         # since when the player plays while the plugin sends nothing
+        self.retry_at = 0.0
+        self.calls, self.n = {}, 0
+
+    async def set_state(self, s):
+        if s != self.state:
+            self.state = s
+            log(f"{self.c.label()}: grouping: {s}")
+            await self.c.control_changed()
+
+    def set_joined(self, leader_id, now=None):
+        self.joined = leader_id
+        self.joined_at = time.monotonic() if now is None else now
+        self.c.r.save_state()
+
+    async def run(self):
+        ma, ss = self.c.r.ma, self.c.sendspin
+        if ma is None or ss is None:
+            return
+        while True:
+            if not self.c.watched() and not self.joined:
+                self.kicked = False
+                self.quiet_since = None
+                await self.set_state("idle (nobody watching)")
+                await self.c.watch_event.wait()
+                continue
+            if not ss.client_id:
+                await self.set_state(f"waiting for the Sendspin player ({ss.state})")
+                await asyncio.sleep(2)
+                continue
+            try:
+                await self.session(ma)
+            except asyncio.CancelledError:
+                raise
+            except Exception as err:          # noqa: BLE001 - report and retry whatever went wrong
+                await self.set_state(f"error: {str(err) or type(err).__name__}")
+            await asyncio.sleep(10)
+
+    async def session(self, ma):
+        async with aiohttp.ClientSession() as s, s.ws_connect(f"{ma.base}/ws", heartbeat=30,
+                                                               max_msg_size=32 << 20) as ws:
+            self.players = {}
+            self.calls = {}
+            reader = asyncio.create_task(self.read(ws))
+            try:
+                await self.call(ws, "auth", token=ma.token)
+                for p in await self.call(ws, "players/all") or []:
+                    if isinstance(p, dict) and p.get("player_id"):
+                        self.players[p["player_id"]] = p
+                while not reader.done():
+                    await self.decide(ws)
+                    if not self.c.watched() and not self.joined:
+                        return
+                    await asyncio.wait({reader}, timeout=1)
+                reader.result()
+                raise RuntimeError("Music Assistant closed the connection")
+            finally:
+                reader.cancel()
+                for f, _ in self.calls.values():
+                    f.cancel()
+
+    async def read(self, ws):
+        async for msg in ws:
+            if msg.type != WSMsgType.TEXT:
+                continue
+            m = json.loads(msg.data)
+            mid = m.get("message_id")
+            if mid in self.calls:
+                f, part = self.calls[mid]
+                if m.get("partial"):
+                    part += list(m.get("result") or [])
+                elif not f.done():
+                    if "error_code" in m:
+                        f.set_exception(RuntimeError(f"Music Assistant: {m.get('details') or m['error_code']}"))
+                    else:
+                        r = m.get("result")
+                        f.set_result(part + r if isinstance(r, list) else r)
+            elif m.get("event") in ("player_added", "player_updated") and isinstance(m.get("data"), dict):
+                self.players[m["object_id"] if m.get("object_id") else m["data"].get("player_id")] = m["data"]
+            elif m.get("event") == "player_removed":
+                self.players.pop(m.get("object_id"), None)
+
+    async def call(self, ws, command, **args):
+        self.n += 1
+        mid = f"g{self.n}"
+        f = asyncio.get_running_loop().create_future()
+        self.calls[mid] = (f, [])
+        try:
+            await ws.send_str(json.dumps({"message_id": mid, "command": command, "args": args}))
+            return await asyncio.wait_for(f, 20)
+        finally:
+            self.calls.pop(mid, None)
+
+    def find_ours(self):
+        """Our player in Music Assistant: the one made up of our Sendspin client (its protocol id), else by name."""
+        cid = self.c.sendspin.client_id
+        for pid, p in self.players.items():
+            if pid == cid or any(isinstance(x, dict) and x.get("protocol_id") == cid for x in p.get("protocols") or []):
+                return p
+        return None
+
+    def find_target(self):
+        key = self.c.player.strip().lower()
+        for pid, p in self.players.items():
+            if key in (pid.lower(), str(p.get("name") or "").strip().lower(),
+                       str(p.get("display_name") or "").strip().lower()):
+                return p
+        return None
+
+    async def decide(self, ws, now=None):
+        now = time.monotonic() if now is None else now
+        ours, target = self.find_ours(), self.find_target()
+        name = self.c.sendspin.name
+        if ours is None:
+            self.ours = ""
+            return await self.set_state(f"{name} isn't in Music Assistant's players yet")
+        self.ours = ours["player_id"]
+        if target is None:
+            return await self.set_state(f"no player called {self.c.player} in Music Assistant")
+        leader_id = target.get("synced_to") or target["player_id"]
+        leader = self.players.get(leader_id) or target
+        members = leader.get("group_members") or []
+        grouped = self.ours in members or ours.get("synced_to") == leader_id
+        if self.joined and grouped and self.joined == leader_id:
+            self.restored = False
+        elif self.joined and self.restored:
+            self.restored = False       # Music Assistant dropped it while the app was down: nobody took it out
+            self.set_joined("")
+        elif self.joined and now - self.joined_at > 15:
+            log(f"{self.c.label()}: {name} was taken out of {leader.get('name') or leader_id}'s group by someone else; "
+                "not joining again until Milkdrop is opened again")
+            self.set_joined("")
+            self.kicked = True
+        if not self.auto:
+            return await self.set_state(f"grouped with {leader.get('name')} (by hand)" if grouped else
+                                        "not grouped (auto_group is off: group it by hand)")
+        if self.joined:
+            plugin = self.c.plugin_info
+            done = not self.c.watched() or (live(plugin, now) and now - plugin["since"] >= LEAVE_AFTER)
+            if done and now >= self.retry_at:
+                why = "nobody watching" if not self.c.watched() else "the plugin sends audio"
+                try:
+                    await self.call(ws, "players/cmd/set_members", target_player=leader_id,
+                                    player_ids_to_remove=[self.ours])
+                except RuntimeError as err:
+                    self.retry_at = now + JOIN_RETRY
+                    return await self.set_state(f"couldn't leave {leader.get('name')}'s group ({err})")
+                log(f"{self.c.label()}: {name} left {leader.get('name')}'s group ({why})")
+                self.set_joined("")
+                self.quiet_since = None
+                return await self.set_state(f"not grouped ({why})")
+            return await self.set_state(f"grouped with {leader.get('name')} (joined automatically)")
+        if grouped:
+            return await self.set_state(f"grouped with {leader.get('name')} (by hand)")
+        if ours.get("needs_setup") or not ours.get("available", True):
+            return await self.set_state(f"{name} needs approving in Music Assistant first "
+                                        "(Settings → Players → Start setup → Connect unpaired)")
+        if ours.get("synced_to") or len([m for m in ours.get("group_members") or [] if m != self.ours]):
+            return await self.set_state(f"not grouped: {name} is in another group (left alone)")
+        if target.get("active_group"):
+            return await self.set_state(f"not grouped: {target.get('name')} plays in a group player (group by hand)")
+        playing = str(leader.get("playback_state") or "") == "playing"
+        if not (self.c.watched() and playing and not live(self.c.plugin_info, now)):
+            self.quiet_since = None
+            return await self.set_state("not needed (" + ("the plugin sends audio" if live(self.c.plugin_info, now)
+                                        else "not playing" if self.c.watched() else "nobody watching") + ")")
+        if self.kicked:
+            return await self.set_state("not grouped (taken out by someone else; waiting for the next watch)")
+        if self.quiet_since is None:
+            self.quiet_since = now
+        if now - self.quiet_since < JOIN_AFTER or now < self.retry_at:
+            return await self.set_state("the plugin sends no audio; joining soon")
+        try:
+            await self.call(ws, "players/cmd/set_members", target_player=leader_id, player_ids_to_add=[self.ours])
+        except RuntimeError as err:
+            self.retry_at = now + JOIN_RETRY
+            return await self.set_state(f"couldn't join {leader.get('name')}'s group ({err})")
+        self.set_joined(leader_id, now)
+        log(f"{self.c.label()}: {name} joined {leader.get('name')}'s group (the plugin sends no audio)")
+        await self.set_state(f"grouped with {leader.get('name')} (joined automatically)")
 
 
 class TitleFeed:
@@ -445,7 +904,8 @@ class Channel:
     def __init__(self, r, idx, spec, state):
         self.r, self.idx, self.id, self.name = r, idx, spec["id"], spec["name"]
         self.player = spec["player"]
-        self.sources = {}           # /audio websocket → {id, name, ip, last}: devices that send audio
+        self.sources = {}           # /audio websocket → {id, name, ip, last, since}: devices that send audio
+        self.device_n = 0           # devices connected so far (their ids stay unique)
         self.controllers = set()    # /control websockets: settings pages
         self.viewers = set()        # /stream responses
         self.unwatched_at = -1e9    # when the last viewer left
@@ -456,9 +916,16 @@ class Channel:
         self.drew = False           # a real picture came from this page: a black one now means it froze
         self.status = {"type": "status", "presets": [], "preset": "", "fps": 0}
         # Music Assistant's waveform of `player`: one more source to listen to
-        self.plugin_info = {"id": "music-assistant", "name": self.player, "ip": "Music Assistant", "last": 0.0} if self.player else None
+        self.plugin_info = {"id": "music-assistant", "name": self.player, "ip": "Music Assistant", "last": 0.0,
+                            "since": 0.0} if self.player else None
         self.feed = PluginFeed(self) if self.player else None
         self.titles = TitleFeed(self) if self.player else None
+        # its own Sendspin player in Music Assistant, for what the plugin can't read (a radio station)
+        self.sendspin = SendspinSource(self, sendspin_url(r.ma.base), STATE_FILE.parent / "sendspin" / self.id) \
+            if self.player and r.ma else None
+        self.grouper = Grouper(self, bool(r.opts.get("auto_group", True)), state.get("joined")) \
+            if self.sendspin else None
+        self.active = ""            # the id of the source drawn (with no device chosen), "" = none yet
         if isinstance(state.get("device"), str):
             self.device = state["device"]
         elif spec["device"]:
@@ -503,25 +970,78 @@ class Channel:
 
     # ── sources ──────────────────────────────────────────────────────────────
     def wanted(self, info):
+        """The source is the device chosen, or none is chosen."""
         d = self.device.strip().lower()
         if not d:
             return True
         return d in (info["name"].lower(), info["ip"].lower(), info["id"])
 
+    def infos(self):
+        """Every source, in the order they are preferred: the plugin, the Sendspin player, then the devices."""
+        return ([self.plugin_info] if self.plugin_info else []) + ([self.sendspin.info] if self.sendspin else []) \
+            + list(self.sources.values())
+
+    def drawing(self, info):
+        """Whether this source's audio is drawn: only one source is."""
+        if self.device.strip():
+            return self.wanted(info)
+        return info["id"] == self.active
+
+    def drawn(self):
+        """The source drawn now, or None."""
+        if self.device.strip():
+            return next((i for i in self.infos() if self.wanted(i) and live(i)), None)
+        return next((i for i in self.infos() if i["id"] == self.active), None)
+
+    async def choose(self, now=None):
+        """Pick the one source to draw when no device is chosen. The plugin wins once its waveforms have come for
+        STEADY seconds; otherwise a source that is drawn stays drawn while it sends audio; otherwise the first that
+        sends audio (the plugin, the Sendspin player, then the devices). When nothing sends audio (a pause), the choice
+        stays as it was, so a song change or a pause doesn't switch back and forth."""
+        if self.device.strip():
+            return
+        now = time.monotonic() if now is None else now
+        infos = self.infos()
+        cur = next((i for i in infos if i["id"] == self.active), None)
+        p = self.plugin_info
+        if p and live(p, now) and now - p["since"] >= STEADY:
+            pick = p
+        elif cur and live(cur, now):
+            pick = cur
+        else:
+            pick = next((i for i in infos if live(i, now)), None)
+        if pick is not None and pick["id"] != self.active:
+            self.active = pick["id"]
+            log(f"{self.label()}: drawing from {self.describe(pick)}")
+            await self.control_changed()
+
+    @staticmethod
+    def describe(info):
+        if info["id"] == "music-assistant":
+            return f"Music Assistant's MilkDrop Visualizer plugin ({info['name']})"
+        if info["id"] == "sendspin":
+            return f"the Sendspin player {info['name']}"
+        return f"{info['name']} (/audio)"
+
     def source_list(self):
         now = time.monotonic()
-        infos = list(self.sources.values()) + ([self.plugin_info] if self.plugin_info else [])
-        return [{"id": i["id"], "name": i["name"], "ip": i["ip"], "live": now - i["last"] < LIVE_SECONDS}
-                for i in infos]
+        return [{"id": i["id"], "name": i["name"], "ip": i["ip"], "live": now - i["last"] < LIVE_SECONDS,
+                 "drawn": bool(self.viewers) and self.drawing(i) and live(i, now)} for i in self.infos()]
 
     def control_state(self):
+        d = self.drawn()
         return {"type": "control", "channel": self.id, "device": self.device, "sources": self.source_list(),
                 "settings": self.tuning(), "lists": self.r.favorites.lists, "playing": self.playing,
-                "player": None if not self.feed else {"name": self.player, "state": self.feed.state}}
+                "player": None if not self.feed else {"name": self.player, "state": self.feed.state},
+                "source": None if d is None else {"id": d["id"], "name": d["name"], "ip": d["ip"], "live": live(d)},
+                "sendspin": None if not self.sendspin else {
+                    "name": self.sendspin.name, "state": self.sendspin.state, "client_id": self.sendspin.client_id,
+                    "player_id": self.grouper.ours or None, "group": self.grouper.state,
+                    "auto_group": self.grouper.auto}}
 
     def state(self):
         return {"device": self.device, "settings": self.settings, "playing": self.playing,
-                "slow": self.slow, "preset": self.preset}
+                "slow": self.slow, "preset": self.preset, "joined": self.grouper.joined if self.grouper else ""}
 
     async def send_want(self):
         for ws, info in list(self.sources.items()):
@@ -835,7 +1355,8 @@ class Renderer:
         ws = web.WebSocketResponse(heartbeat=30, max_msg_size=1 << 20)
         await ws.prepare(request)
         ip = request.remote or ""
-        info = {"id": f"{ip}#{len(c.sources) + 1}", "ip": ip, "last": 0.0,
+        c.device_n += 1
+        info = {"id": f"{ip}#{c.device_n}", "ip": ip, "last": 0.0, "since": 0.0,
                 "name": (request.query.get("name") or "").strip()[:60] or ip}
         c.sources[ws] = info
         log(f"{info['name']} connected to /audio ({c.label()})" + ("" if c.wanted(info) else ", not the device listened to"))
@@ -845,8 +1366,8 @@ class Renderer:
         try:
             async for msg in ws:
                 if msg.type == WSMsgType.BINARY:
-                    info["last"] = time.monotonic()
-                    if c.viewers and c.wanted(info):
+                    heard(info)
+                    if c.viewers and c.drawing(info):
                         await c.to_page_bytes(PCM, msg.data)
                 elif msg.type == WSMsgType.TEXT:
                     m = json.loads(msg.data)
@@ -901,6 +1422,13 @@ class Renderer:
                 if c.controllers:
                     await c.control_changed()
 
+    async def source_watch(self):
+        """Each channel picks the source it draws, 4 times a second."""
+        while True:
+            await asyncio.sleep(0.25)
+            for c in self.channels:
+                await c.choose()
+
     # ── the picture ─────────────────────────────────────────────────────────
     async def stream(self, request):
         c = self.channel(request)
@@ -946,12 +1474,17 @@ class Renderer:
 
     async def status_json(self, request):
         c = self.channel(request) or self.channels[0]
+        cs = c.control_state()
         return web.json_response({**c.status, "gl": self.gl, "viewers": len(c.viewers), "devices": len(c.sources),
-                                  "page": self.page is not None, "device": c.device, "sources": c.source_list(),
-                                  "channel": c.id, "player": c.control_state()["player"],
+                                  "page": self.page is not None, "device": c.device, "sources": cs["sources"],
+                                  "channel": c.id, "player": cs["player"], "source": cs["source"],
+                                  "sendspin": cs["sendspin"],
                                   "channels": [{"id": x.id, "name": x.name, "viewers": len(x.viewers),
                                                 "player": x.player or None,
-                                                "feed": x.feed.state if x.feed else None}
+                                                "feed": x.feed.state if x.feed else None,
+                                                "source": (x.drawn() or {}).get("name"),
+                                                "sendspin": x.sendspin.state if x.sendspin else None,
+                                                "group": x.grouper.state if x.grouper else None}
                                                for x in self.channels]})
 
     # ── headless Chromium, kept running ─────────────────────────────────────
@@ -986,12 +1519,16 @@ class Renderer:
             await asyncio.sleep(5)
 
     async def start(self, app):
-        tasks = [self.run_chromium(), self.ticker(), self.black_watch()]
+        tasks = [self.run_chromium(), self.ticker(), self.black_watch(), self.source_watch()]
         for c in self.channels:
             if c.feed:
                 tasks.append(c.feed.run())
             if c.titles:
                 tasks.append(c.titles.run())
+            if c.sendspin:
+                tasks.append(c.sendspin.run())
+            if c.grouper:
+                tasks.append(c.grouper.run())
         app["tasks"] = [asyncio.create_task(t) for t in tasks]
 
     async def shutting_down(self, _app):
