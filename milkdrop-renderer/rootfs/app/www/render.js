@@ -294,14 +294,24 @@ class Menu {
       return false;
     }
     if (g === "down" || g === "up") {
-      // swipe down: lock the preset that is playing; again while locked: keep it in the favorites. Swipe up: unlock.
+      // swipe down: lock the preset that is playing; again while locked: show the Favorite panel to choose a list (or
+      // start a new one), or, when it is a favorite already, take it out of every list it is in (it stays locked).
+      // Swipe up: unlock.
       const c = this.ch, name = c.names[c.idx] || "";
       if (g === "up") c.locked = false;
       else if (!c.locked) c.locked = true;
       else if (name && !this.liked(name)) {
-        const list = this.playing && this.lists[this.playing] ? this.playing : "Favorites";
-        this.list(this.lists[list] ? { op: "add", name: list, preset: name } : { op: "create", name: list, preset: name });
-        this.lists = { ...this.lists, [list]: [...(this.lists[list] || []), name] };   // shown at once; the app confirms
+        this.shown = true;
+        this.panel = "";
+        this.open("favorite");
+      } else if (name) {
+        const lists = { ...this.lists };
+        for (const [list, names] of Object.entries(this.lists)) {
+          if (!names.includes(name)) continue;
+          this.list({ op: "remove", name: list, preset: name });
+          lists[list] = names.filter((n) => n !== name);                                   // shown at once; the app confirms
+        }
+        this.lists = lists;
       }
       c.status();
       this.settings({ locked: c.locked });

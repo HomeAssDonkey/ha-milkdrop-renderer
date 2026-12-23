@@ -2,6 +2,16 @@
 
 Newest first.
 
+## 0.8.2
+
+- **Swipe down again to choose the list.** On a locked preset that isn't a favorite, a second swipe down no longer
+  puts it into the list being played (or "Favorites") by itself: it opens the **Favorite** panel, with every list to
+  choose from and **New list with it**.
+- **Swipe down again to take a preset out of the favorites.** On a locked preset that is already a favorite (★), a
+  swipe down now takes it out of every list it is in, and the ★ goes away. It stays locked; swipe up to unlock. Another
+  swipe down opens the lists again.
+- After merging: update the app.
+
 ## 0.8.1
 
 - **The picture no longer flips between sources on the radio.** On a radio station Music Assistant's plugin sends a
