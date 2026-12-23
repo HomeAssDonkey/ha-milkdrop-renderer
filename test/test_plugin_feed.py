@@ -139,8 +139,8 @@ async def main():
             await asyncio.sleep(1.5)                            # time sync burst
             await page_frames(page, 0.2)
 
-            # frames due 1 s from now (on MA's clock) reach the page after ~1 s, not before
-            due_local = time.monotonic() + 1.0
+            # frames heard 1 s from now (on MA's clock) reach the page ~0.9 s from now, not before
+            due_local = time.monotonic() + 1.0 - 0.1            # drawn 0.1 s before it is heard (the picture's lag)
             await send_frames("car", 200, ma_now() + 1_000_000, beat=True)
             await send_frames("echo-1", 50, ma_now() + 1_000_000)
             got = await page_frames(page, 2.0)
@@ -164,7 +164,7 @@ async def main():
             t0 = time.monotonic()
             await send_frames("echo-1", 90, ma_now())
             got = [(t, d) for t, d in await page_frames(page, 1.2) if d[:2] == b"\x01\x02"]
-            assert got and 0.4 < got[0][0] - t0 < 0.7, [t - t0 for t, _ in got]
+            assert got and 0.3 < got[0][0] - t0 < 0.6, [t - t0 for t, _ in got]   # 0.5 s delay, less the 0.1 s lead
             print(f"delay setting: shown {got[0][0] - t0:.2f} s later")
 
             # the channel without a real player says so
