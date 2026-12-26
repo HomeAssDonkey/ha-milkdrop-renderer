@@ -16,7 +16,7 @@ US=$(printf '\037')
 
 block() {
 	printf 'Blocked by .claude/hooks/guard-push: %s\n' "$1" >&2
-	printf 'Claude never pushes to main/master, force-pushes or deletes branches. Push a claude/<topic> branch and open a pull request; Adam merges.\n' >&2
+	printf 'Claude never pushes to main/master, force-pushes or deletes branches. Push a claude/<topic> branch and open a pull request; the owner merges.\n' >&2
 	exit 2
 }
 
