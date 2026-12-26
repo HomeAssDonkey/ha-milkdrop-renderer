@@ -24,9 +24,9 @@ These are the same in every one of the owner's repos; change them in all of them
 
 ## New repos
 
-- Create every new GitHub repo from the template: `gh repo create HomeAssDonkey/<name> --private --template HomeAssDonkey/claude-repo-template` (or **Use this template** on GitHub). Where a tool can't use a template, create the repo and copy the template's files in on a branch with a PR.
-- Ask the owner first whether it should be private or public. A public repo ships no push-permission rules: follow the template README's steps for public repos.
-- Then add the repo to `repos.txt` in `claude-repo-template` (in a PR), so the rules sync reaches it, and tell the owner to add the new repo to the `RULES_SYNC_TOKEN` token's repository list.
+- Ask the owner first whether it should be private or public.
+- Then add a line to `repos.txt` in `claude-repo-template` (`name private` or `name public`), in a PR. When the owner merges it, the **Sync Claude rules** action creates the repo with its starting files and these rules. Work on it then goes on a branch with a PR as usual.
+- A new public repo must not hold private details: no names of people, devices, areas or networks, no addresses and no entity IDs from a real setup, unless the owner says otherwise.
 
 ## Line endings
 
